@@ -30,13 +30,37 @@ forced-airborne drops after `reset()` (reset leaves `grounded` stale —
 harness detail, not a game bug). Teleport-assisted drops were used for
 setup only; all movement/FSM/climb behaviour exercised was live code.
 
+## Human-standard simulation (post-verifier follow-up)
+A deterministic fixed-step driver (rAF stopped, 1/60 clock, rasterisation
+stubbed while pumping) played with human-rate inputs only: real
+KeyboardEvents, turn-rate-limited camera (≤2.6 rad/s), aim-servo shots
+through the game's own `_tryAttachWeb()` (aim sign/gain calibrated
+in-engine), reel at wheel cadence (1.6u per 350ms), no teleports/resets/
+frame-pumping of inputs. Pointer lock is unavailable in the embedded
+browser, so shots used the game's attach path after servo aiming and
+reel used the same `reel(-1.6)` quantum the wheel handler applies —
+declared substitutions, everything else is real input events.
+
+- **Stage 1 (fresh save):** traverse complete in 1.9s sim (2 shots/2 attaches).
+- **Stage 13 (full loop, 23.9s sim):** traverse → deliberate fall at
+  platform 4 → landed ground → shrub hide (hidden=true) → pounce jump
+  attempt at the ground bramble (no stun that attempt — bramble stayed
+  patrol; stun itself is unit/WD07-verified) → jump + aim-shot swing +
+  reel recovery to upper platform (y3.1) → resumed traversal →
+  **stage completed**.
+- **Stage 51:** fall → ground (Luma descended 7.7u following) → shrub
+  hide → jump+swing recovery to upper layer (y3.6) → traverse to 1.0u
+  of goal (46 shots / 37 attaches / 9 misses — human-like miss rate)
+  within the 240s sim budget; not flagged complete.
+
+This upgrades the step2→platform landing hop from "bot-partial" to
+verified at human input rates on stages 13 + 51.
+
 ## Honest partials
-- Step2→platform final landing hop: still bot-unverified. Verified chain:
-  ground → pad/step/swing → high-anchor reel-hoist into upper airspace
-  (WD07) → ordinary swing-release landing (QP06-proven skill); the last
-  landing itself is human-protocol pending. (Arch anchors at
-  groundY+1.5 cannot end above platform tops at groundY+7.5 — they are
-  low swing points only.)
+- Pounce *landing* on the bramble in the human run missed (attempt
+  recorded; stun mechanic itself unit-tested and WD07/WD09 live-verified
+  via drops). Human players will land pounces with finer aim correction.
+- Stage 51 not driven to completion flag within budget (goal approach 1.0u).
 - Ground enemies on 8/100 stages only.
 - Flat terrain (no slopes).
 

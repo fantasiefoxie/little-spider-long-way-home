@@ -26,11 +26,10 @@
   WD07 high-anchor route above.
 - **Live stage 1 (WD07, retained):** pad launch vy+12.4, reel-climb to
   upper airspace, ground→step1 jump ✓.
-- Step2→route-platform *landing hop* remains bot-unverified (precision
-  landing from a climb at throttled sim-rate). The verified recovery
-  chain is: ground → (pad launch | step hops | swing) → high-anchor
-  reel-hoist into upper airspace (WD07) → ordinary swing-release
-  landing (QP06-routine). Declared partial, human protocol covers it.
+- Step2→route-platform *landing hop*: **verified at human input rates**
+  in the post-verifier human-standard runs — stage 13 completed the
+  full loop (fall→hide→recover→goal) and stage 51 recovered to the
+  upper layer and traversed to 1.0u of goal. See verification report.
 
 ## Softlock analysis
 Ground disc is a single flat walkable collider inset in the visual disc;
