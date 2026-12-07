@@ -159,6 +159,12 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Spider expression**: gaze tracking, idle curiosity, pedipalp sniffing, landing anticipation, checkpoint celebrate, post-swing relax breathing.
 - **Verifier round 8: PASS** — fresh-save slice (opening→Moss→scout hit→rescue) and all chapter beats reproduced live; one repair round (gaze aliasing bug, spawn-hint timing, hint queue, stage-50 water) closed with regression tests. Suite 44/44.
 
+## Narrative Pass 01.1 (branch `narrative-pass-01.1`, base `3ae4eea`)
+
+- **Terminal-node fix**: `DialogueRunner._enter()` no longer finishes on `end:true` — terminal lines (22 nodes) now display and stay open until the player advances; effects fire once, `onEnd` once, invalid choices are no-ops. Regression tests pin all of it; live `moss_grove1` close node verified visible pre-advance.
+- **Enemy identity fix**: dedupe keyed on authored id (`'scout'`) silently dropped the 2nd scout on stages 21/75/80. Instances now get unique ids (`scout-0`, `scout-1`) seeded per placement; dedupe only rejects exact duplicate placements (kind+platform+offset). NPCManager explicitly skips scout/bramble placements. Stage-load cleanup kills stale dialogue/cutscene state (restart-during-dialogue bug).
+- **Tests**: 51/51 (terminal suite, enemy spawn counts 21/75/80, FSM independence, bramble cycle, lifecycle/disposal/no-duplicate-loads, no-spawn-near-start/goal scan). **Verifier: PASS.**
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

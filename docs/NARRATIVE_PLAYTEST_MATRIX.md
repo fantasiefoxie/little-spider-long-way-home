@@ -44,6 +44,20 @@ the deterministic validator still apply unchanged.
 | Reduced motion in cutscenes | hard cuts (director flag) + shake off (QP04) | code-verified |
 | Spider gaze | dew side-sign probe ±0.75 live + unit regression | ✓ |
 
+## Addendum — NP01.1 correction verification
+
+| Check | Result |
+|---|---|
+| Terminal node stays visible until advance (unit + live `moss_grove1` close node) | ✓ dialogue state + panel text present before closing advance |
+| Terminal effects once / onEnd once / invalid choice safety | ✓ unit tests |
+| Stage 21 & 75 spawn 2 independent scouts (unique ids `scout-0/1`) | ✓ live |
+| Scout FSM independence (one telegraphs, other patrols) | ✓ unit + live states sampled |
+| Bramble patrol→telegraph→charge→recover | ✓ unit FSM walk with tracking player |
+| Repeated stage loads: no duplicate enemies; disposal removes actors | ✓ unit |
+| No enemy within 3u of start/goal (all placement stages) | ✓ unit scan |
+| Pause in dialogue → resume to dialogue; cutscene pause freeze | ✓ (NP01 verifier + NP01.1 live) |
+| Finale with cameos after fixes | ✓ finale → skip → complete, save intact |
+
 ## Not verified live (honest list)
 
 - Full hand-played traversals of stages 21–99 start-to-finish (validator +

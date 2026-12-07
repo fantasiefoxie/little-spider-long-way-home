@@ -75,6 +75,40 @@ manager's in-app session; physics ≤0.33 ms/step either way. Draw calls
 the ART_DIRECTION ~120k guide — camera/sample dependent). Memory across a
 7-load stage cycle is revisit-identical (no leaks from actor spawns).
 
+## Addendum — Narrative Pass 01.1 (dialogue & encounter integrity)
+
+Two defects found by audit after NP01, fixed narrowly (no new content/systems):
+
+1. **Terminal dialogue lines were invisible.** `DialogueRunner._enter()`
+   finished the dialogue immediately on entering an `end:true` node, so the
+   final line of every tree (22 nodes) was set on the panel and instantly
+   hidden. The runner now enters terminal nodes like any other (text +
+   effects-once via `onNode`); the next advance closes and fires `onEnd`
+   exactly once. Regression tests pin: terminal text emitted, dialogue stays
+   open, effects fire once, repeated advance/choose cannot corrupt state;
+   live check on `moss_grove1` shows the `close` node visible in `dialogue`
+   state before the closing advance.
+2. **Duplicate enemy suppression.** `EnemyManager` deduped by authored id
+   (`'scout'`), so the second authored scout on stages 21/75/80 never
+   spawned. Instances now carry unique ids (`scout-0`, `scout-1`, …) seeded
+   deterministically per placement, while dedupe still rejects *exact*
+   duplicate placements (same kind+platform+offset) — the protection it was
+   for. New integration tests cover spawn counts (21/75/80 = 2 scouts),
+   independent FSMs (telegraph one scout, other patrols), distinguishable
+   events, bramble patrol→telegraph→charge→recover, lifecycle/disposal,
+   repeated-load stability, and the no-spawn-near-start/goal invariant
+   across every placement stage. Live: stage 21 shows `scout-0`/`scout-1`
+   patrolling independently; stage 75 spawns 2 scouts + Vesper.
+
+Also: NPCManager now explicitly skips scout/bramble placements (owned by
+EnemyManager), Luma's stage-75 canopy dialogue is routed to its authored
+tree (`luma:canopy`), and a stale dialogue/cutscene can no longer survive a
+stage load (restart-during-dialogue cleanup in `_loadStage`).
+
+Suite: **51/51**, build clean. Independent verifier: **PASS** (reproduced
+terminal visibility, dual-scout spawns/FSM independence, dialogue pause/
+resume, finale cameos, and all regressions live).
+
 ## Known limitations
 
 - Cutscene camera framing is anchor-relative and approximate by design;

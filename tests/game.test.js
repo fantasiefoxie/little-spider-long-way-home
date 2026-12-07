@@ -635,6 +635,191 @@ describe('QP04 traversal validator — all 100 stages reachable under the moveme
   });
 });
 
+describe('NP01.1 — terminal dialogue nodes stay visible until advance', () => {
+  const makeRunner = () => {
+    const seen = [];
+    const effects = [];
+    let ends = 0;
+    const tree = {
+      id: 'term_test',
+      nodes: {
+        start: { speaker: 'moss', text: 'First.', next: 'mid' },
+        mid: {
+          speaker: 'moss', text: 'Middle.',
+          choices: [{ label: 'Go', choiceId: 'go', next: 'final' }],
+        },
+        final: {
+          speaker: 'moss', text: 'Final line.',
+          effects: [{ flag: 'finished', value: true }],
+          end: true,
+        },
+      },
+    };
+    const runner = new DialogueRunner(tree, {
+      onNode: (n) => seen.push(n),
+      onEffect: (e) => effects.push(e),
+      onEnd: () => { ends++; },
+    });
+    return { runner, seen, effects, ends: () => ends };
+  };
+
+  it('emits terminal text via onNode and stays open until advance', () => {
+    const { runner, seen, effects, ends } = makeRunner();
+    runner.start();
+    runner.advance(); // -> mid (choices)
+    expect(runner.hasChoices).toBe(true);
+    runner.choose(0); // -> final (terminal)
+    // Terminal line was emitted and dialogue remains active.
+    expect(seen.some((n) => n.id === 'final' && n.text === 'Final line.')).toBe(true);
+    expect(runner.current()?.id).toBe('final');
+    expect(runner.done).toBe(false);
+    expect(ends()).toBe(0);
+    // Effects applied exactly once on entry.
+    expect(effects.filter((e) => e.flag === 'finished')).toHaveLength(1);
+    // Next advance closes; onEnd fires exactly once despite repeats.
+    runner.advance();
+    expect(runner.done).toBe(true);
+    expect(runner.current()).toBeNull();
+    expect(ends()).toBe(1);
+    runner.advance();
+    runner.advance();
+    expect(ends()).toBe(1);
+    expect(effects.filter((e) => e.flag === 'finished')).toHaveLength(1);
+  });
+
+  it('invalid choices and advances cannot corrupt runner state', () => {
+    const { runner } = makeRunner();
+    runner.start();
+    runner.choose(99); // no choices on start node
+    expect(runner.current().id).toBe('start');
+    runner.advance(); // -> mid
+    const before = runner.current().id;
+    runner.choose(42); // out of range
+    expect(runner.current().id).toBe(before);
+    runner.choose(-1);
+    expect(runner.current().id).toBe(before);
+    expect(runner.done).toBe(false);
+  });
+
+  it('every authored terminal node has visible text (StoryData audit)', () => {
+    let terminalCount = 0;
+    for (const tree of Object.values(DIALOGUES)) {
+      for (const node of Object.values(tree.nodes)) {
+        if (node.end) {
+          terminalCount++;
+          expect(typeof node.text === 'string' && node.text.length > 0).toBe(true);
+          expect(node.choices).toBeFalsy();
+        }
+      }
+    }
+    expect(terminalCount).toBeGreaterThanOrEqual(20);
+  });
+});
+
+describe('NP01.1 — enemy instance identity & FSMs', () => {
+  const runtimeFor = (stageId) => {
+    const stage = getStageData(stageId);
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      if (c.strength !== undefined) b.strength = c.strength;
+      return b;
+    });
+    // Bounce-collider shapes keyed like LevelManager's promotion.
+    return { stage, colliders };
+  };
+
+  it('spawns the authored scout counts on stages 21 / 75 / 80 with unique ids', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const scene = new THREE.Scene();
+    const mgr = new EnemyManager(scene);
+    for (const [stageId, expectedScouts] of [[21, 2], [75, 2], [80, 2]]) {
+      mgr.spawnForStage(stageId, runtimeFor(stageId), PLACEMENTS[stageId]);
+      const scouts = mgr.enemies.filter((e) => e.kind === 'scout');
+      expect(scouts.length, `stage ${stageId} scouts`).toBe(expectedScouts);
+      expect(new Set(scouts.map((e) => e.id)).size).toBe(expectedScouts);
+    }
+    mgr.dispose();
+    expect(mgr.enemies).toHaveLength(0);
+  });
+
+  it('multiple scouts act independently (one telegraphs, the other patrols)', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const scene = new THREE.Scene();
+    const mgr = new EnemyManager(scene);
+    mgr.spawnForStage(21, runtimeFor(21), PLACEMENTS[21]);
+    const [s0, s1] = mgr.enemies;
+    expect(s0).toBeTruthy();
+    expect(s1).toBeTruthy();
+    // Park the player beside scout 0 only.
+    const player = s0.pos.clone(); player.y -= 0.5;
+    const events = [];
+    for (let i = 0; i < 90; i++) {
+      events.push(...mgr.update(1 / 60, player, mgr._colliders || runtimeFor(21).colliders));
+    }
+    const states = mgr.enemies.map((e) => e.state);
+    expect(states).not.toEqual(['patrol', 'patrol']);
+    expect(events.some((e) => e.type === 'telegraph')).toBe(true);
+    expect(new Set(events.filter((e) => e.type === 'telegraph').map((e) => e.enemyId)).size).toBeGreaterThanOrEqual(1);
+    mgr.dispose();
+  });
+
+  it('bramble FSM runs patrol → telegraph → charge → recover', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const stageId = 31;
+    const rt = runtimeFor(stageId);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(stageId, rt, PLACEMENTS[stageId]);
+    const b = mgr.enemies.find((e) => e.kind === 'bramble');
+    expect(b).toBeTruthy();
+    const seen = new Set();
+    let hits = 0;
+    for (let i = 0; i < 420; i++) {
+      seen.add(b.state);
+      // Player shadows the guard at detection range (it patrols its platform).
+      const player = b.pos.clone(); player.y -= 0.5; player.x += 1.2;
+      const evs = mgr.update(1 / 60, player, rt.colliders);
+      hits += evs.filter((e) => e.type === 'hit').length;
+      if (b.state === 'recover' && seen.has('charge')) break;
+    }
+    seen.add(b.state); // record the state we broke on
+    expect(seen.has('telegraph')).toBe(true);
+    expect(seen.has('charge')).toBe(true);
+    expect(seen.has('recover')).toBe(true);
+    mgr.dispose();
+  });
+
+  it('repeated stage loads never duplicate enemies; no spawn near start/goal', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS, CHAPTERS } = await import('../src/narrative/StoryData.js');
+    void CHAPTERS;
+    const scene = new THREE.Scene();
+    const mgr = new EnemyManager(scene);
+    for (let round = 0; round < 2; round++) {
+      mgr.spawnForStage(21, runtimeFor(21), PLACEMENTS[21]);
+      expect(mgr.enemies.length).toBe(2);
+    }
+    // Every authored enemy stage: nothing spawns within 3u XZ of start/goal.
+    for (const [stageId, list] of Object.entries(PLACEMENTS)) {
+      if (!list.some((p) => p.kind === 'scout' || p.kind === 'bramble')) continue;
+      const s = getStageData(Number(stageId));
+      mgr.spawnForStage(Number(stageId), runtimeFor(Number(stageId)), list);
+      for (const e of mgr.enemies) {
+        const dx0 = e.pos.x - s.start.position[0], dz0 = e.pos.z - s.start.position[2];
+        const dx1 = e.pos.x - s.goal.position[0], dz1 = e.pos.z - s.goal.position[2];
+        expect(Math.hypot(dx0, dz0)).toBeGreaterThan(2.9);
+        expect(Math.hypot(dx1, dz1)).toBeGreaterThan(2.9);
+      }
+    }
+    mgr.dispose();
+    expect(mgr.enemies).toHaveLength(0);
+  });
+});
+
 describe('Save validation', () => {
   it('unlocks monotonically and counts dew without duplicates', () => {
     const store = new Map();
@@ -712,7 +897,10 @@ describe('Narrative systems (NP01)', () => {
     const node = r.choose(0);
     expect(node.id).toBe('lore');
     expect(choices).toEqual(['forest']);
-    r.advance();
+    r.advance(); // -> 'close' terminal node: stays open until advanced past
+    expect(r.current()?.id).toBe('close');
+    expect(ended).toBeNull();
+    r.advance(); // advancing past the terminal node closes the dialogue
     expect(r.current()).toBeNull();
     expect(ended).toBe('test_tree');
     expect(effects.map((e) => e.flag)).toEqual(['met', 'askedForest', 'loreHeard']);
