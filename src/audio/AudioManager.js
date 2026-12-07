@@ -339,6 +339,9 @@ export class AudioManager {
       case 'victory':
         [523, 659, 784, 1046, 784, 1046, 1318].forEach((f, i) => this._tone(f, f, 0.5, 0.07, 'triangle', i * 0.13));
         break;
+      case 'storm': this._noiseBurst(2.4, 0.2, 420, 'lowpass', 160); this._tone(70, 45, 2.0, 0.1, 'sine'); break;
+      case 'warning': this._tone(190, 95, 0.28, 0.11, 'sawtooth'); this._noiseBurst(0.2, 0.05, 2400, 'bandpass'); break;
+      case 'hit': this._tone(170, 60, 0.18, 0.15, 'triangle'); this._noiseBurst(0.12, 0.1, 800); break;
       case 'click': this._tone(700, 500, 0.06, 0.05, 'triangle'); break;
       case 'step': this._noiseBurst(0.05, 0.03, 700); break;
       case 'respawn': this._tone(880, 440, 0.25, 0.06, 'sine'); break;

@@ -8,9 +8,22 @@ import { AudioManager } from '../audio/AudioManager.js';
 import { UI } from '../ui/UI.js';
 import { loadSave, writeSave, recordComplete, recordCheckpoint, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
 import { findBestAnchor } from '../physics/SwingPhysics.js';
+import { NarrativeDirector } from '../narrative/NarrativeDirector.js';
+import { DialogueRunner } from '../narrative/DialogueRunner.js';
+import { CutsceneDirector } from '../narrative/CutsceneDirector.js';
+import { DIALOGUES, CUTSCENES, CHARACTERS } from '../narrative/StoryData.js';
+import { DialogueUI } from '../ui/DialogueUI.js';
+import { NPCManager } from '../actors/NPCManager.js';
+import { EnemyManager } from '../actors/EnemyManager.js';
 import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
 import { shiftShape } from '../physics/PlatformShapes.js';
 import { getStageData } from '../levels/LevelData.js';
+
+const FINALE_LINES = [
+  [1.2, 'luma', 'Oh! Look at her. She waited all this time…'],
+  [2.7, 'moss', 'Told you the paths come back. Mostly.'],
+  [4.1, 'vesper', '…So this is what you were hurrying to. Go on, then. Home.'],
+];
 
 const LORE = [
   ['A tiny carved sign: "the garden was home, once."', 'Someone left the gate open. The forest is so big…', 'Home smells like warm rain and baked bread.'],
@@ -64,6 +77,7 @@ export class Game {
     this._initScene();
     this._initActors();
     this._initUI();
+    this._initNarrative();
     this._initInput();
     this._buildParticles();
     this._loadStage(this.stageId, { backdrop: true });
@@ -243,6 +257,42 @@ export class Game {
     this.audio.setMuted(!!this.save.muted);
     this.worldBuilder = new WorldBuilder(this.scene);
     this.levels = new LevelManager(this.scene, this.worldBuilder);
+    this.npcManager = new NPCManager(this.scene);
+    this.enemyManager = new EnemyManager(this.scene);
+  }
+
+  _initNarrative() {
+    this.dialogueUI = new DialogueUI(document.getElementById('ui-root'));
+    this.dialogueUI.onAdvance = () => this._advanceDialogue();
+    this.dialogueUI.onChoice = (i) => this._chooseDialogue(i);
+
+    this.cutsceneDirector = new CutsceneDirector({
+      onLine: (speaker, text) => {
+        if (speaker === null) this.dialogueUI.hide();
+        else {
+          const ch = CHARACTERS[speaker] || CHARACTERS.sign;
+          this.dialogueUI.showLine(speaker, text);
+          this.dialogueUI.nextEl.style.visibility = 'hidden';
+        }
+      },
+      onFlag: (k, v) => this.director.applyFlag(k, v),
+      onSfx: (name) => this.audio.sfx(name),
+      onDone: (id) => this._onCutsceneDone(id),
+    });
+
+    this.director = new NarrativeDirector(this.save.story, {
+      onSave: () => writeSave(this.save),
+      onDialogue: (treeId, opts) => this._openDialogue(treeId, opts),
+      onDiscoverHiddenAnchor: (pos) => {
+        this.runtime.anchorPoints.push(pos.clone());
+        this.burst(pos, 0xffe9a8, 22, 3, 3);
+        this.audio.sfx('collect', this._panFor(pos));
+        this.ui.toast('✨ Luma lights a hidden thread!', 'A new anchor gleams in her light.');
+      },
+    });
+    this._pendingStory = null;
+    this._dialogue = null; // {runner, treeId, signMode, choicesMade}
+    this._cutsceneT = 0;
   }
 
   _initUI() {
@@ -342,7 +392,7 @@ export class Game {
     // Window focus loss (alt-tab etc.) also pauses — pointer-lock exit alone
     // misses cases where lock was never engaged (drag-look fallback).
     window.addEventListener('blur', () => {
-      if (this.state === 'playing') this.pauseGame();
+      if (['playing', 'dialogue', 'cutscene'].includes(this.state)) this.pauseGame();
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -361,6 +411,17 @@ export class Game {
       this.keys.add(e.code);
       this.audio.init();
       if (this.state === 'finale' && !e.repeat) { this._finaleSkip = true; return; }
+      if (this.state === 'dialogue') {
+        if (e.code === 'Escape') { this.pauseGame(); return; }
+        if (!e.repeat && (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter')) this._advanceDialogue();
+        else if (!e.repeat && /^Digit[1-9]$/.test(e.code)) this._chooseDialogue(Number(e.code.slice(5)) - 1);
+        return;
+      }
+      if (this.state === 'cutscene') {
+        if (e.code === 'KeyP' || e.code === 'Escape') { this.pauseGame(); return; }
+        if (!e.repeat && this._cutsceneT > 0.8) this.cutsceneDirector.skip();
+        return;
+      }
       if (this.state === 'playing') {
         if (e.code === 'Space' && !e.repeat) {
           if (this.controller.swinging) {
@@ -518,6 +579,11 @@ export class Game {
   // ------------------------------------------------------------ stage flow
   _loadStage(stageId, opts = {}) {
     this.runtime = this.levels.load(stageId, this.save);
+    // Story cleanup: never carry a stale dialogue/cutscene across a stage load
+    // (e.g. Restart from the pause menu while a dialogue is open).
+    if (this._dialogue) { this._dialogue = null; this.dialogueUI?.hide(); }
+    if (this.cutsceneDirector?.isPlaying) this.cutsceneDirector.skip();
+    this.camCtrl.frozen = false;
     this.stageId = stageId;
     this.stage = this.runtime.stage;
     this.sessionDew = new Set();
@@ -560,6 +626,18 @@ export class Game {
       this.camCtrl.reset(cpPos, this.runtime.startYaw + Math.PI);
     }
     this._updateSun(true);
+    // Actors & enemies for this stage (authored placements from StoryData).
+    if (this.director) {
+      this.director.bindStage(stageId, this.runtime);
+      const placements = this.director.placementsFor(stageId);
+      this.npcManager.dispose();
+      this.enemyManager.dispose();
+      this.npcManager.spawnForStage(stageId, this.runtime, placements);
+      this.enemyManager.spawnForStage(stageId, this.runtime, placements);
+      // Stage-entry story event (fires shortly after spawn settles).
+      const ev = this.director.onStageEnter(stageId);
+      this._pendingStory = ev && !opts.backdrop ? { ...ev, t: 0 } : null;
+    }
     // Precompile shaders for the new stage under the fade cover (no mid-game hitches),
     // refresh render lists, and raise texture anisotropy to the device cap (once per texture).
     this.renderer.renderLists.dispose();
@@ -669,12 +747,13 @@ export class Game {
   }
 
   pauseGame() {
-    if (this.state !== 'playing') return;
-    this.controller.releaseWeb(false);
+    if (!['playing', 'dialogue', 'cutscene'].includes(this.state)) return;
+    this._prePauseState = this.state;
+    if (this.state === 'playing') this.controller.releaseWeb(false);
     this.mouseDown = false;
     this._exitLock(true);
     this.state = 'paused';
-    this.ui.showPause();
+    this.ui.showPause(this.save);
     this.audio.setSwing(0);
     this.audio.sfx('click');
   }
@@ -682,8 +761,10 @@ export class Game {
   resume() {
     if (this.state !== 'paused') return;
     this.ui.hidePause();
-    this.state = 'playing';
-    this._requestLock();
+    const back = this._prePauseState || 'playing';
+    this._prePauseState = null;
+    this.state = back;
+    if (back === 'playing') this._requestLock();
   }
 
   quitToTitle() {
@@ -740,6 +821,7 @@ export class Game {
     this.audio.setFinale(true);
     this.audio.setSwing(0);
     this.ui.promptInteraction(null);
+    this._finaleLineIdx = 0;
     this.ui.toast('Almost home…', 'Someone is waiting on the porch.');
   }
 
@@ -765,6 +847,7 @@ export class Game {
   }
 
   _finishFinale() {
+    this.dialogueUI.hide();
     this.audio.setFinale(false);
     const arm = this.runtime.human?.armR;
     if (arm) arm.rotation.z = 0;
@@ -948,24 +1031,118 @@ export class Game {
   }
 
   _tryInteract() {
-    const p = this.controller.position;
-    const lines = LORE[this.stage.regionIndex] || LORE[0];
-    const spots = [
-      ...this.runtime.checkpoints.map((c) => c.position),
-      this.runtime.goalPosition,
-    ];
-    for (let i = 0; i < spots.length; i++) {
-      if (p.distanceTo(spots[i]) < 5) {
-        const key = `${this.stageId}:${i}`;
-        const last = this._loreCooldown.get(key) || 0;
-        if (this._elapsed - last > 6) {
-          this._loreCooldown.set(key, this._elapsed);
-          this.ui.toast('✦', lines[(i + this.stage.regionIndex) % lines.length]);
-          this.audio.sfx('collect');
-        }
-        return;
-      }
+    if (this.state !== 'playing') return;
+    const target = this.director.getInteractionTarget(this.renderPos, this.npcManager.getInteractables());
+    if (target) this.director.interact(target);
+  }
+
+  // ---------------------------------------------------------- dialogue
+  _openDialogue(treeId, opts = {}) {
+    if (this.state !== 'playing') return;
+    this.state = 'dialogue';
+    this.controller.releaseWeb(false);
+    this.controller.velocity.set(0, 0, 0);
+    this.camCtrl.frozen = true;
+    this._exitLock(true);
+    this.audio.setSwing(0);
+    this.audio.sfx('click');
+    this.ui.promptInteraction(null);
+    this.anchorHint.visible = false;
+
+    if (opts.signText) {
+      this._dialogue = { signMode: true, treeId: null };
+      this.dialogueUI.showLine('sign', opts.signText);
+      return;
     }
+    const tree = DIALOGUES[treeId];
+    if (!tree) { this._closeDialogue(); return; }
+    const choicesMade = [];
+    const runner = new DialogueRunner(tree, {
+      onNode: (node) => {
+        this.dialogueUI.showLine(node.speaker, node.text);
+        if (node.choices) this.dialogueUI.showChoices(node.choices);
+      },
+      onEffect: (e) => this.director.applyFlag(e.flag, e.value),
+      onChoice: (choice) => choicesMade.push(choice.choiceId || choice.label),
+      onEnd: (id) => {
+        this.director.markDialogueDone(id, choicesMade);
+        this._closeDialogue();
+      },
+    });
+    this._dialogue = { runner, treeId, signMode: false };
+    runner.start();
+  }
+
+  _advanceDialogue() {
+    if (this.state !== 'dialogue' || !this._dialogue) return;
+    if (this._dialogue.signMode) { this._closeDialogue(); return; }
+    if (this._dialogue.runner.hasChoices) return; // must pick
+    this.audio.sfx('click');
+    this._dialogue.runner.advance();
+  }
+
+  _chooseDialogue(index) {
+    if (this.state !== 'dialogue' || !this._dialogue?.runner) return;
+    this.audio.sfx('click');
+    this._dialogue.runner.choose(index);
+  }
+
+  _closeDialogue() {
+    const wasRescue = this._dialogue && this.director.flag('mossRescueReady') && this.stageId === 35;
+    this._dialogue = null;
+    this.dialogueUI.hide();
+    if (this.state === 'dialogue') {
+      this.state = 'playing';
+      this.camCtrl.frozen = false;
+      this._requestLock();
+    }
+    // Moss rescue beat: after the bridge dialogue, Moss glides across the silk to the spider.
+    if (wasRescue && this.npcManager.glideActorTo) {
+      const to = this.controller.position.clone();
+      this.npcManager.glideActorTo('moss', to, 3.2);
+    }
+  }
+
+  // ---------------------------------------------------------- cutscenes
+  _startCutscene(id) {
+    const scene = CUTSCENES[id];
+    if (!scene) return;
+    this._pendingStory = null;
+    this.state = 'cutscene';
+    this._cutsceneT = 0;
+    this.controller.releaseWeb(false);
+    this.controller.velocity.set(0, 0, 0);
+    this.camCtrl.frozen = true;
+    this._exitLock(true);
+    this.audio.setSwing(0);
+    this.ui.promptInteraction(null);
+    this.anchorHint.visible = false;
+    this.cutsceneDirector.play(scene, {
+      camera: this.camera,
+      spider: this.spider.group,
+      anchors: { start: this.runtime.startPosition, goal: this.runtime.goalPosition },
+      actors: this.npcManager.getActorsMap(),
+      reducedMotion: !!this.save.reducedMotion,
+    });
+  }
+
+  _onCutsceneDone(id) {
+    this.director.markCutsceneDone(id);
+    this.dialogueUI.hide();
+    // Restore gameplay: spider to its logical spot (opening deposits her at start).
+    if (id === 'opening') {
+      this.controller.reset(this.runtime.startPosition, this.runtime.startYaw);
+      this.renderPos.copy(this.runtime.startPosition);
+    } else {
+      this.controller.position.copy(this.spider.group.position);
+      this.controller.prevPosition.copy(this.controller.position);
+      this.controller.velocity.set(0, 0, 0);
+    }
+    this.camCtrl.reset(this.controller.position, this.runtime.startYaw + Math.PI);
+    this.camCtrl.frozen = false;
+    this.state = 'playing';
+    this.fadeEl.style.opacity = '1';
+    setTimeout(() => { this.fadeEl.style.opacity = '0'; }, 120);
   }
 
   _checkTriggers(dt) {
@@ -1016,12 +1193,18 @@ export class Game {
       return;
     }
 
-    // Interaction prompt.
+    // Interaction prompt: nearest story target wins; flowers keep their
+    // functional hints when no NPC/sign is nearer.
     let prompt = null;
-    for (const cp of rt.checkpoints) {
-      if (p.distanceTo(cp.position) < 4) { prompt = !cp.activated ? 'Touch the flower to set your checkpoint' : 'A checkpoint flower'; break; }
+    const target = this.director.getInteractionTarget(this.renderPos, this.npcManager.getInteractables());
+    if (target) {
+      prompt = target.label;
+    } else {
+      for (const cp of rt.checkpoints) {
+        if (p.distanceTo(cp.position) < 4) { prompt = !cp.activated ? 'Touch the flower to set your checkpoint' : 'A checkpoint flower'; break; }
+      }
+      if (!prompt && p.distanceTo(rt.goalPosition) < 5) prompt = this.stageId === 100 ? 'Someone is waiting…' : 'The goal flower — almost there!';
     }
-    if (!prompt && p.distanceTo(rt.goalPosition) < 5) prompt = this.stageId === 100 ? 'Someone is waiting…' : 'The goal flower — almost there!';
     this.ui.promptInteraction(prompt);
   }
 
@@ -1160,6 +1343,13 @@ export class Game {
         }
       }
 
+      // Ally cameo lines over the reunion (timed, non-interactive).
+      while (this._finaleLineIdx < FINALE_LINES.length && this._finaleT >= FINALE_LINES[this._finaleLineIdx][0]) {
+        const [, who, text] = FINALE_LINES[this._finaleLineIdx++];
+        this.dialogueUI.showLine(who, text);
+        this.dialogueUI.nextEl.style.visibility = 'hidden';
+      }
+
       // Camera: slow settle into a wide two-shot of spider + human.
       this._updateFinaleCamera(dt, 1);
 
@@ -1167,6 +1357,48 @@ export class Game {
       this._updateSun();
       this._updateParticles(dt);
       if ((this._finaleSkip && this._finaleT > 1.0) || this._finaleT > 5.4) this._finishFinale();
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.state === 'dialogue') {
+      this.npcManager.update(dt, this._elapsed, this.renderPos);
+      let lookTarget = null;
+      const spk = this._dialogue?.runner?.current()?.speaker;
+      if (spk && spk !== 'sign') {
+        const a = this.npcManager.getActor(spk);
+        if (a) lookTarget = a.position;
+      }
+      this.controller.grounded = true;
+      this._computeFootPlant(rt.colliders);
+      this.spider.update(dt, {
+        mode: 'idle', speed: 0, velocity: _zero, tension: 0, grounded: true,
+        footPlantY: this._footPlantY, lookTarget,
+      });
+      this.camCtrl.update(dt, this.renderPos, _zero, rt.colliders, rt.occluders);
+      this.worldBuilder.update(dt, this._elapsed, this.renderPos);
+      this._updateSun();
+      this._updateParticles(dt);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.state === 'cutscene') {
+      this._cutsceneT += dt;
+      const actingSpider = this.cutsceneDirector._currentActActor === 'spider';
+      this.cutsceneDirector.update(dt);
+      if (this.cutsceneDirector.isPlaying) {
+        this.npcManager.update(dt, this._elapsed, this.renderPos);
+        if (actingSpider) this.renderPos.copy(this.spider.group.position);
+        this._computeFootPlant(rt.colliders);
+        this.spider.update(dt, {
+          mode: actingSpider ? 'fall' : 'idle', speed: 0, velocity: _zero, tension: 0,
+          grounded: !actingSpider, footPlantY: this._footPlantY,
+        });
+        this.worldBuilder.update(dt, this._elapsed, this.renderPos);
+        this._updateSun();
+        this._updateParticles(dt);
+      }
       this.renderer.render(this.scene, this.camera);
       return;
     }
@@ -1197,6 +1429,15 @@ export class Game {
     }
 
     // --- playing: fixed 60 Hz physics, interpolated rendering ---
+    // Stage-entry story event fires once the player has settled in.
+    if (this._pendingStory) {
+      this._pendingStory.t += dt;
+      if (this._pendingStory.t > 0.9) {
+        const ev = this._pendingStory;
+        this._pendingStory = null;
+        if (ev.type === 'cutscene') this._startCutscene(ev.id);
+      }
+    }
     const tInput = performance.now();
     const input = this._collectInput();
 
@@ -1211,6 +1452,10 @@ export class Game {
       this._simTime += FIXED;
       this._updateMovingPlatforms();
       this.controller.update(FIXED, input, physWorld);
+      // Enemies decide on the same fixed clock; contact = knockback (never death).
+      for (const ev of this.enemyManager.update(FIXED, this.controller.position, rt.colliders)) {
+        this._handleEnemyEvent(ev);
+      }
       input.jumpPressed = false; // edge consumed by first step; buffer lives in controller
       this._accumulator -= FIXED;
       steps++;
@@ -1273,6 +1518,10 @@ export class Game {
     // Swing audio feedback.
     this.audio.setSwing(this.controller.swinging ? 0.25 + this.controller.tension * 0.75 : 0);
 
+    // Allies idle/animate; narrative proximity checks (Luma's hidden thread).
+    this.npcManager.update(dt, this._elapsed, this.renderPos);
+    this.director.update(this.renderPos, this.npcManager.getInteractables());
+
     // Spider animation state (freezes during hit-stop via timeScale).
     this._computeFootPlant(rt.colliders);
     this._updateOnboarding();
@@ -1334,6 +1583,32 @@ export class Game {
       const wz = this.renderPos.z + _footTmp.z;
       const top = groundHeightAt(wx, wz, colliders);
       this._footPlantY[i] = (top !== null && top > this.renderPos.y - 1.6) ? (top - originY) : null;
+    }
+  }
+
+  /** Enemy events from the fixed-step EnemyManager: telegraphs warn, hits knock back. */
+  _handleEnemyEvent(ev) {
+    if (ev.type === 'telegraph') {
+      if (this._elapsed - (this._lastWarnAt || 0) > 0.8) {
+        this._lastWarnAt = this._elapsed;
+        this.audio.sfx('warning', this._panFor(ev.pos || this.controller.position));
+      }
+      return;
+    }
+    if (ev.type === 'hit' && this._grace <= 0) {
+      const p = this.controller.position;
+      _finTo.copy(p).sub(ev.pos); _finTo.y = 0;
+      if (_finTo.lengthSq() < 0.01) _finTo.set(0, 0, 1);
+      _finTo.normalize();
+      this.controller.velocity.x += _finTo.x * 8.5;
+      this.controller.velocity.z += _finTo.z * 8.5;
+      this.controller.velocity.y = Math.max(this.controller.velocity.y, 3.5);
+      this.controller.releaseWeb(false);
+      this._grace = 1.0; // i-frames: no chain hits
+      this.camCtrl.addTrauma(0.3);
+      this.spider.triggerLand(0.6);
+      this.audio.sfx('hit', this._panFor(this.controller.position));
+      this.burst(p.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffd76a, 10, 2.5, 2);
     }
   }
 

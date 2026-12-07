@@ -1,3 +1,5 @@
+import { defaultStory, sanitizeStory } from '../narrative/NarrativeState.js';
+
 const SAVE_KEY = 'little-spider-save-v1';
 export const TOTAL_STAGES = 100;
 
@@ -14,6 +16,7 @@ export function defaultSave() {
     hints: [], // onboarding hint ids already shown
     checkpoints: {}, // { [stageId]: checkpointIndex } — furthest mid-stage respawn reached
     reducedMotion: false,
+    story: defaultStory(), // narrative progression (Narrative Pass 01)
   };
 }
 
@@ -69,6 +72,7 @@ export function sanitizeSave(raw) {
     save.hints = [...new Set(raw.hints.filter((h) => typeof h === 'string' && h.length > 0 && h.length <= 32))];
   }
 
+  save.story = sanitizeStory(raw.story);
   save.muted = typeof raw.muted === 'boolean' ? raw.muted : false;
   save.reducedMotion = typeof raw.reducedMotion === 'boolean' ? raw.reducedMotion : false;
   save.quality = ['high', 'medium', 'low'].includes(raw.quality) ? raw.quality : 'high';

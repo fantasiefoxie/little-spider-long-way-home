@@ -36,6 +36,7 @@ export class ThirdPersonCamera {
     this._shakeT = 0;
 
     document.addEventListener('mousemove', (e) => {
+      if (this.frozen) return; // dialogue/cutscene: Game controls the camera
       const locked = document.pointerLockElement === canvas;
       // Pointer-lock look, plus a drag-look fallback when lock is unavailable
       // (denied/suspended): hold any mouse button and move to look around.

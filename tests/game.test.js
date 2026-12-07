@@ -8,6 +8,9 @@ import { platformColliders, surfaceHeightAt, adjustBouncePadHeights } from '../s
 import { groundHeightAt } from '../src/physics/CollisionSystem.js';
 import { ThirdPersonCamera } from '../src/camera/ThirdPersonCamera.js';
 import { defaultSave, recordComplete, totalDew, sanitizeSave, loadSave } from '../src/game/GameState.js';
+import { DialogueRunner } from '../src/narrative/DialogueRunner.js';
+import { defaultStory, sanitizeStory, setFlag, getFlag } from '../src/narrative/NarrativeState.js';
+import { DIALOGUES, CUTSCENES, CHARACTERS, NPC_DIALOGUES, PLACEMENTS, STAGE_EVENTS } from '../src/narrative/StoryData.js';
 import * as THREE2 from 'three';
 
 describe('LevelData — 100 stages, data-driven', () => {
@@ -673,8 +676,125 @@ describe('Save validation', () => {
     expect(sanitizeSave('garbage').completed).toEqual([]);
     expect(sanitizeSave([1, 2, 3]).unlockedStage).toBe(1);
   });
+});
 
-  it('loadSave survives unparseable stored JSON and throwing storage', () => {
+describe('Narrative systems (NP01)', () => {
+  it('DialogueRunner walks trees, applies effects once, records choices', () => {
+    const tree = {
+      id: 'test_tree',
+      nodes: {
+        start: {
+          speaker: 'moss', text: 'Hm.',
+          effects: [{ flag: 'met', value: true }],
+          choices: [
+            { label: 'Ask about the forest', choiceId: 'forest', next: 'lore', setFlag: { askedForest: true } },
+            { label: 'Ask about home', choiceId: 'home', next: 'homeNode' },
+          ],
+        },
+        lore: { speaker: 'moss', text: 'Paths.', next: 'close', effects: [{ flag: 'loreHeard', value: true }] },
+        homeNode: { speaker: 'moss', text: 'Home.', next: 'close' },
+        close: { speaker: 'moss', text: 'Well.', end: true },
+      },
+    };
+    const effects = [];
+    const choices = [];
+    let ended = null;
+    const r = new DialogueRunner(tree, {
+      onEffect: (e) => effects.push(e),
+      onChoice: (c) => choices.push(c.choiceId),
+      onEnd: (id) => { ended = id; },
+    });
+    r.start();
+    expect(r.current().speaker).toBe('moss');
+    expect(r.hasChoices).toBe(true);
+    r.advance(); // no-op while choices pending
+    expect(r.current().id).toBe('start');
+    const node = r.choose(0);
+    expect(node.id).toBe('lore');
+    expect(choices).toEqual(['forest']);
+    r.advance();
+    expect(r.current()).toBeNull();
+    expect(ended).toBe('test_tree');
+    expect(effects.map((e) => e.flag)).toEqual(['met', 'askedForest', 'loreHeard']);
+    // Re-entering start does not re-fire node effects.
+    const r2 = new DialogueRunner(tree, { onEffect: (e) => effects.push(e) });
+    r2.start();
+    r2.choose(0);
+    expect(effects.filter((e) => e.flag === 'met')).toHaveLength(2); // once per runner instance
+  });
+
+  it('sanitizeStory drops junk, caps collections, defaults safely', () => {
+    const s = sanitizeStory({
+      seenCutscenes: ['opening', 'bogus_scene', 42],
+      completedDialogues: ['moss_grove1', 'nope'],
+      flags: { ok: true, word: 'x', big: 'y'.repeat(100), bad: { nested: 1 }, num: 3 },
+      choices: { moss_grove1: ['forest', 9], bogus: ['x'] },
+      chapter: 99,
+    });
+    expect(s.seenCutscenes).toEqual(['opening']);
+    expect(s.completedDialogues).toEqual(['moss_grove1']);
+    expect(s.flags.ok).toBe(true);
+    expect(s.flags.big).toBeUndefined();
+    expect(s.flags.bad).toBeUndefined();
+    expect(s.flags.num).toBe(3);
+    expect(s.choices).toEqual({ moss_grove1: ['forest'] });
+    expect(s.chapter).toBe(10);
+    expect(sanitizeStory(null)).toEqual(defaultStory());
+    expect(sanitizeStory([1, 2]).chapter).toBe(1);
+    const st = defaultStory();
+    setFlag(st, 'metMoss', true);
+    expect(getFlag(st, 'metMoss')).toBe(true);
+  });
+
+  it('default save carries a valid empty story (migration-safe)', () => {
+    const save = defaultSave();
+    expect(save.story).toEqual(defaultStory());
+    expect(sanitizeSave({ story: { chapter: 4 } }).story.chapter).toBe(4);
+    expect(sanitizeSave({}).story).toEqual(defaultStory());
+  });
+
+  it('StoryData integrity: dialogues, cutscenes, placements all resolve', () => {
+    const speakers = new Set(Object.keys(CHARACTERS));
+    for (const [id, tree] of Object.entries(DIALOGUES)) {
+      expect(tree.nodes, id).toBeTruthy();
+      for (const [nid, node] of Object.entries(tree.nodes)) {
+        expect(speakers.has(node.speaker), `${id}:${nid} speaker`).toBe(true);
+        expect(typeof node.text === 'string' && node.text.length > 0).toBe(true);
+        if (node.next) expect(tree.nodes[node.next], `${id}:${nid} next`).toBeTruthy();
+        for (const c of node.choices || []) {
+          if (c.next) expect(tree.nodes[c.next], `${id}:${nid} choice next`).toBeTruthy();
+        }
+      }
+    }
+    for (const target of Object.values(NPC_DIALOGUES)) {
+      expect(DIALOGUES[target], `NPC_DIALOGUES -> ${target}`).toBeTruthy();
+    }
+    for (const [id, scene] of Object.entries(CUTSCENES)) {
+      expect(scene.beats.length, id).toBeGreaterThan(0);
+      const total = scene.beats.reduce((a, b) => a + b.dur, 0);
+      expect(total, `${id} duration`).toBeGreaterThan(2);
+      expect(total, `${id} duration`).toBeLessThanOrEqual(26);
+      for (const beat of scene.beats) {
+        if (beat.say) expect(speakers.has(beat.say.speaker), `${id} say speaker`).toBe(true);
+      }
+    }
+    for (const [stageId, ev] of Object.entries(STAGE_EVENTS)) {
+      if (ev.cutscene) expect(CUTSCENES[ev.cutscene], `stage ${stageId} cutscene`).toBeTruthy();
+    }
+    for (const [stageId, list] of Object.entries(PLACEMENTS)) {
+      const n = Number(stageId);
+      expect(Number.isInteger(n) && n >= 1 && n <= 100).toBe(true);
+      for (const p of list) {
+        expect(['moss', 'luma', 'vesper', 'scout', 'bramble']).toContain(p.kind);
+        expect(Number.isInteger(p.platform)).toBe(true);
+      }
+    }
+    // Opening is the long one; all scenes skippable by construction (director.skip covers all).
+    expect(CUTSCENES.opening.beats.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+it('loadSave survives unparseable stored JSON and throwing storage', () => {
     const store = new Map([['little-spider-save-v1', '{not json!!']]);
     globalThis.localStorage = {
       getItem: (k) => store.get(k) ?? null,
@@ -685,5 +805,4 @@ describe('Save validation', () => {
     expect(save.unlockedStage).toBe(1);
     expect(() => recordComplete(save, 1, [0])).not.toThrow(); // writeSave swallows
     expect(save.completed).toEqual([1]); // in-memory progress still tracked
-  });
 });
