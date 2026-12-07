@@ -136,6 +136,21 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **LevelData (worker C)**: adds `pattern` per stage ('chain'|'arc'|'vertical'|'branch'|'gauntlet'), optional side platforms flagged `optional:true`, `moving:{axis,amplitude,speed,phase}` on some plank/log platforms (regions ≥3), canonical region `timeOfDay` presets. Stage 1 handcrafted layout unchanged.
 - **WorldBuilder (worker B)**: emits colliders via PlatformShapes, adds branch meshes to occluders, exposes `platformGroups` + `human` (incl. `armR`) in return, trunkTint application, bump maps, soft-edged water + R5 waterfall, AO blob shadows under trees, region dressing (R1 garden props, R3/R7 vines, R7 bigger roots, R8 faster leaves, R2 more side mushrooms), smaller dew orbs.
 
+## Quality Pass 03 (branch `quality-pass-03`, base `f5d6f9e`)
+
+- **Phase 0 (committed `e73bacb`)**: moving-platform groups unfrozen + explicit `updateMatrix()` in Game (rendered/collider/carry sync proven by unit test + live diff 0.000); ellipsoid shapes are yaw-aware and rock/stone/leaf mesh spin removed so visuals match collision; 30 tests green incl. new sync/yaw tests.
+- **Phase 1**: `ART_DIRECTION.md` (palette, shape language, lighting, materials, vegetation, character proportions, regional signatures, screenshot references).
+- **Phase 2+4 (WorldBuilder worker)**: tree archetypes per region (young/tall/twisted/canopy), trunk moss, blob-pair silhouette trees (cones gone), corner shrubs, instanced ground litter/acorns/pebbles, cocoons on branch tips, 3 wandering beetles (unfrozen), landmarks: fallen trunk spanning a gap (R4), hollow-trunk arch (R7), canopy islands (R8), shovel (R9), wet rocks (R5), deep-forest web density.
+- **Phase 5 (LevelData worker)**: curated showcase stages 10/20/30/40/50/60/70/80/90 (forced patterns + kind remaps + stage-50 water guarantee + stage-80 wind boost, seeded streams only, stage 1/100 untouched); moving-platform selection now avoids bounce-pad footprints (3.5u).
+- **Phase 6 (Spider)**: head-group restructure; gaze tracking toward nearest dew/goal, idle curiosity wander + downward glances, pedipalp sniff/wiggle, landing anticipation (brace pitch + Game `landingSoon`), checkpoint celebration hop, post-swing relaxation breathing.
+- **Phase 7 (web feedback)**: pulsing anchor highlight (best unblocked anchor / engaged anchor while swinging), web strand warms + thickens with tension, attach/release bursts, speed streak particles >15 u/s.
+- **Phase 8 (onboarding)**: staged contextual hints (move→jump→aim→swing→release→reattach→checkpoint), persisted in save (`hints[]`, back-compatible), rate-limited toasts; HUD hint line retained.
+- **Phase 9 (audio)**: music-bus crossfades on region change, regional wind levels (canopy strongest), Streamlands water loop, twilight crickets, Way-Home clock tick, finale quiets ambience.
+- **Phase 10 (finale)**: shared `_updateFinaleCamera` used by finale + stage-100 completion (wide two-shot persists through overlay), arm wave on shoulder-pivoted `armR`.
+- **Manager integration fixes**: canopy blobs added to camera occluders + local-bounding-box volume push-out in camera (stage-85 spawn-inside-canopy bug found by screenshot, fixed, re-shot `after-stage-85.jpg`); web LOS near-origin grace (1.2u) so falling past a ledge doesn't veto the rescue web; glow caps toned (emissive 1.7→1.05, smaller, off spawn platform); twilight preset lifted (floor 0.58).
+- **Measurements (in-app browser)**: frame totals S1 5.6ms / S51 10.4 / S90 12.4 / S100 9.0 (physics ≤0.06ms); draw calls 301–738, tris ≤118k incl. shadow pass. Screenshots: `docs/baseline/after-stage-{1,10,35,51,65,85}.jpg`, `after-finale.jpg`.
+- **QP03 verifier round 6: PASS** (after one repair round: gaze self-subtraction bug, aim-hint-at-spawn, release-hint queue, stage-50 final-gap water — all fixed and independently reproduced live/node; 31/31 tests).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

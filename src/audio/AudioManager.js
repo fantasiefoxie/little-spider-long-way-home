@@ -44,6 +44,10 @@ export class AudioManager {
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.75;
     this.master.connect(this.ctx.destination);
+    // Music bus for region crossfades (notes/pads route here, not master).
+    this._musicGain = this.ctx.createGain();
+    this._musicGain.gain.value = 1;
+    this._musicGain.connect(this.master);
 
     // Shared noise buffer.
     const len = this.ctx.sampleRate * 2;
@@ -52,11 +56,20 @@ export class AudioManager {
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
     this._startWind();
+    this._startWater();
     this._startSwingLoop();
     this.started = true;
     this.nextNoteTime = this.ctx.currentTime + 0.1;
     this.musicTimer = setInterval(() => this._schedule(), 240);
     this._scheduleBirds();
+    this._applyAmbience();
+    // Porch clock tick in The Way Home (region 9).
+    this._tickAlt = false;
+    this._tickTimer = setInterval(() => {
+      if (!this.ctx || this.muted || this.region !== 9) return;
+      this._tickAlt = !this._tickAlt;
+      this._noiseBurst(0.03, 0.02, this._tickAlt ? 2600 : 2000, 'highpass');
+    }, 1000);
   }
 
   setMuted(m) {
@@ -64,12 +77,37 @@ export class AudioManager {
     if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.75, this.ctx.currentTime, 0.05);
   }
 
-  setRegion(i) { this.region = Math.max(0, Math.min(9, i)); }
+  setRegion(i) {
+    const next = Math.max(0, Math.min(9, i));
+    if (next === this.region) return;
+    this.region = next;
+    this._applyAmbience();
+    // Crossfade the music bus so region changes breathe instead of snapping.
+    if (this.ctx && this._musicGain) {
+      const t = this.ctx.currentTime;
+      const g = this._musicGain.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(Math.max(g.value, 0.001), t);
+      g.linearRampToValueAtTime(0, t + 0.35);
+      g.linearRampToValueAtTime(1, t + 1.5);
+    }
+  }
 
   /** Finale mode: quieter, slower, sparser music for the homecoming. */
   setFinale(on) {
     this._finale = !!on;
     if (this.ctx) this.nextNoteTime = Math.min(this.nextNoteTime, this.ctx.currentTime + 0.1);
+    this._applyAmbience();
+  }
+
+  /** Regional soundscape levels: wind strength, stream water, quiet finale. */
+  _applyAmbience() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const windBase = [0.035, 0.035, 0.03, 0.035, 0.04, 0.02, 0.03, 0.075, 0.035, 0.025][this.region] ?? 0.035;
+    const finaleMul = this._finale ? 0.35 : 1;
+    if (this._windGain) this._windGain.gain.setTargetAtTime(windBase * finaleMul, t, 0.8);
+    if (this._waterGain) this._waterGain.gain.setTargetAtTime(this.region === 4 && !this._finale ? 0.055 : 0, t, 0.8);
   }
 
   _noiseSource(loop = true) {
@@ -85,6 +123,7 @@ export class AudioManager {
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass'; filter.frequency.value = 320;
     const g = this.ctx.createGain(); g.gain.value = 0.035;
+    this._windGain = g;
     src.connect(filter).connect(g).connect(this.master);
     src.start();
     // Slow breathing of the wind.
@@ -92,6 +131,16 @@ export class AudioManager {
     const lfoGain = this.ctx.createGain(); lfoGain.gain.value = 0.018;
     lfo.connect(lfoGain).connect(g.gain);
     lfo.start();
+  }
+
+  _startWater() {
+    const src = this._noiseSource();
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass'; filter.frequency.value = 480; filter.Q.value = 0.7;
+    const g = this.ctx.createGain(); g.gain.value = 0;
+    this._waterGain = g;
+    src.connect(filter).connect(g).connect(this.master);
+    src.start();
   }
 
   _startSwingLoop() {
@@ -114,10 +163,30 @@ export class AudioManager {
 
   _scheduleBirds() {
     const chirp = () => {
-      if (this.ctx && !this.muted && this.region !== 5) this._birdChirp();
+      if (this.ctx && !this.muted && !this._finale) {
+        if (this.region === 5) this._cricket(); // twilight: crickets instead of birdsong
+        else this._birdChirp();
+      }
       this._birdTimer = setTimeout(chirp, 4000 + Math.random() * 9000);
     };
     this._birdTimer = setTimeout(chirp, 3000);
+  }
+
+  _cricket() {
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sine'; o.frequency.value = 4300 + Math.random() * 300;
+    g.gain.value = 0;
+    o.connect(g).connect(this.master);
+    const pulses = 6 + (Math.random() * 4 | 0);
+    for (let i = 0; i < pulses; i++) {
+      const tt = t + i * 0.075;
+      g.gain.setValueAtTime(0, tt);
+      g.gain.linearRampToValueAtTime(0.011, tt + 0.012);
+      g.gain.linearRampToValueAtTime(0, tt + 0.05);
+    }
+    o.start(t); o.stop(t + pulses * 0.075 + 0.05);
   }
 
   _birdChirp() {
@@ -178,7 +247,7 @@ export class AudioManager {
       g.gain.setValueAtTime(0, t);
       g.gain.linearRampToValueAtTime(0.028, t + 1.2);
       g.gain.linearRampToValueAtTime(0, t + 6.4);
-      o.connect(f).connect(g).connect(this.master);
+      o.connect(f).connect(g).connect(this._musicGain || this.master);
       o.start(t); o.stop(t + 6.6);
     }
   }
@@ -195,7 +264,7 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
     const g2 = this.ctx.createGain(); g2.gain.value = 0.25;
     o.connect(f).connect(g); o2.connect(g2).connect(f);
-    f.connect(this.master);
+    f.connect(this._musicGain || this.master);
     o.start(t); o2.start(t); o.stop(t + 1); o2.stop(t + 1);
   }
 

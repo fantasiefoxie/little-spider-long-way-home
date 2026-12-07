@@ -11,6 +11,7 @@ export function defaultSave() {
     muted: false,
     quality: 'high',
     sensitivity: 1,
+    hints: [], // onboarding hint ids already shown
   };
 }
 

@@ -446,6 +446,22 @@ function platformSizeForKind(rng, kind) {
   }
 }
 
+// Curated showcase stages (Quality Pass 03 Phase 5): forced traversal
+// patterns, integrated into the pattern choice below so generation follows
+// the forced pattern's own construction path (vertical steps, gauntlet gap
+// widening, branch optional platforms). Stage 1 and stage 100 are untouched.
+const SHOWCASE_PATTERNS = {
+  10: 'branch',
+  20: 'gauntlet',
+  30: 'vertical',
+  40: 'branch',
+  50: 'gauntlet',
+  60: 'branch',
+  70: 'vertical',
+  80: 'gauntlet',
+  90: 'branch',
+};
+
 // Traversal pattern picker (Quality Pass 02). Weights are the target mix;
 // eligibility gates use the file's 1-based regionIndex (1..10):
 //   arc      regionIndex >= 2
@@ -455,6 +471,9 @@ function platformSizeForKind(rng, kind) {
 // Region 1 is always 'chain' (its stages are the gentle on-ramp, and stage 1
 // is forced to 'chain' in buildTutorialStage above).
 function pickTraversalPattern(rng, regionIndex, stageId) {
+  // Showcase override: bypasses the eligibility gates above (e.g. branch in
+  // region 1, gauntlet in region 2) but changes nothing else about the draw.
+  if (SHOWCASE_PATTERNS[stageId]) return SHOWCASE_PATTERNS[stageId];
   if (regionIndex < 2) return 'chain';
   const weighted = [
     ['chain', 45],
@@ -474,6 +493,82 @@ function pickTraversalPattern(rng, regionIndex, stageId) {
     roll -= weight;
   }
   return 'chain';
+}
+
+function shuffledIndices(rng, indices) {
+  const result = [...indices];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = result[i];
+    result[i] = result[j];
+    result[j] = tmp;
+  }
+  return result;
+}
+
+// Curated showcase kind remaps (Quality Pass 03 Phase 5). Main-chain
+// platforms only (optional platforms are inserted later and never touched);
+// sizes and positions are kept. All picks are deterministic and drawn from a
+// dedicated seeded stream, so the main and pattern PRNG streams -- and thus
+// every non-showcase stage layout -- are undisturbed. Records every remapped
+// index in `remappedIndices` so moving-platform selection can avoid undoing
+// a showcase kind, and returns a majority plan for stages 40/70 so the
+// >=60% share can be re-checked after moving selection.
+function applyShowcaseKindRemap(platforms, stageId, gauntletGapIndex, remappedIndices) {
+  if (!SHOWCASE_PATTERNS[stageId]) return null;
+  const rng = mulberry32((Math.imul(stageId, 2654435761) ^ 0x53484f57) >>> 0);
+  const topOfPlatform = (platform) => platform.position[1] + platform.size[1] / 2;
+  const candidates = platforms
+    .map((_, index) => index)
+    .filter((index) => platforms[index].kind !== 'porch');
+  const setKind = (index, kind) => {
+    if (index < 0 || index >= platforms.length) return;
+    if (platforms[index].kind === 'porch') return;
+    platforms[index].kind = kind;
+    remappedIndices.add(index);
+  };
+
+  if (stageId === 10) {
+    // The 3 largest main platforms (footprint area, lowest index wins ties).
+    const byArea = [...candidates].sort((a, b) => {
+      const areaA = platforms[a].size[0] * platforms[a].size[2];
+      const areaB = platforms[b].size[0] * platforms[b].size[2];
+      return areaB - areaA || a - b;
+    });
+    byArea.slice(0, 3).forEach((index) => setKind(index, 'mushroom'));
+  } else if (stageId === 20 || stageId === 50 || stageId === 80) {
+    // The two platforms flanking the gauntlet gap.
+    const kind = stageId === 20 ? 'mushroom' : stageId === 50 ? 'stone' : 'plank';
+    if (gauntletGapIndex >= 0) {
+      setKind(gauntletGapIndex, kind);
+      setKind(gauntletGapIndex + 1, kind);
+    }
+  } else if (stageId === 30) {
+    // Tallest-top platforms (up to 3).
+    const byTop = [...candidates].sort((a, b) => {
+      const topDiff = topOfPlatform(platforms[b]) - topOfPlatform(platforms[a]);
+      return topDiff || a - b;
+    });
+    byTop.slice(0, 3).forEach((index) => setKind(index, 'log'));
+  } else if (stageId === 40 || stageId === 70) {
+    // Majority (>=60% of main, seeded pick) to one kind.
+    const kind = stageId === 40 ? 'log' : 'stone';
+    const order = shuffledIndices(rng, candidates);
+    const targetCount = Math.ceil(platforms.length * 0.6);
+    order.slice(0, Math.min(targetCount, order.length)).forEach((index) => setKind(index, kind));
+    return { kind, targetCount, order };
+  } else if (stageId === 60) {
+    // Up to 3 to mushroom (seeded pick).
+    shuffledIndices(rng, candidates)
+      .slice(0, 3)
+      .forEach((index) => setKind(index, 'mushroom'));
+  } else if (stageId === 90) {
+    // Up to 3 to plank and 2 to stone (seeded pick, distinct platforms).
+    const order = shuffledIndices(rng, candidates);
+    order.slice(0, 3).forEach((index) => setKind(index, 'plank'));
+    order.slice(3, 5).forEach((index) => setKind(index, 'stone'));
+  }
+  return null;
 }
 
 export function getStageData(stageId) {
@@ -658,49 +753,17 @@ export function getStageData(stageId) {
     }
   }
 
-  // Moving platform spec: 'vertical' / 'gauntlet' stages in 1-based
-  // regionIndex >= 4 get exactly one mid-chain plank/log marked moving
-  // (never the first two or last two platforms). Checkpoint platforms are
-  // avoided when an alternative exists; if the eligible window holds no
-  // plank/log at all (e.g. stone/mushroom region pools), the chosen
-  // platform's kind becomes 'plank' (size/position unchanged).
-  if ((pattern === 'vertical' || pattern === 'gauntlet') && regionIndex >= 4) {
-    const checkpointIndices = new Set();
-    let previewCheckpointCount = 0;
-    if (regionIndex === 2) previewCheckpointCount = 1;
-    else if (regionIndex >= 3 && regionIndex <= 5) previewCheckpointCount = 1;
-    else if (regionIndex >= 6) previewCheckpointCount = platforms.length >= 9 ? 2 : 1;
-    if (previewCheckpointCount > 0 && platforms.length > 2) {
-      const picks =
-        previewCheckpointCount === 1
-          ? [Math.floor(platforms.length / 2)]
-          : [Math.floor(platforms.length / 3), Math.floor((2 * platforms.length) / 3)];
-      for (const pick of picks) {
-        checkpointIndices.add(clamp(pick, 1, platforms.length - 2));
-      }
-    }
-    const eligible = [];
-    for (let i = 2; i <= platforms.length - 3; i += 1) eligible.push(i);
-    const isMovableKind = (platform) => platform.kind === 'plank' || platform.kind === 'log';
-    let candidates = eligible.filter(
-      (i) => isMovableKind(platforms[i]) && !checkpointIndices.has(i),
-    );
-    if (candidates.length === 0) {
-      candidates = eligible.filter((i) => !checkpointIndices.has(i));
-    }
-    if (candidates.length === 0) {
-      candidates = eligible.filter((i) => isMovableKind(platforms[i]));
-    }
-    if (candidates.length === 0) candidates = eligible;
-    const chosenIndex = candidates[Math.floor(patternRng() * candidates.length)];
-    if (!isMovableKind(platforms[chosenIndex])) platforms[chosenIndex].kind = 'plank';
-    platforms[chosenIndex].moving = {
-      axis: 'x',
-      amplitude: randRange(patternRng, 1.2, 2.2),
-      speed: randRange(patternRng, 0.5, 0.9),
-      phase: randRange(patternRng, 0, Math.PI * 2),
-    };
-  }
+  // Curated showcase kind remaps (Quality Pass 03 Phase 5): main chain only,
+  // sizes/positions unchanged. Moving-platform selection is deferred until
+  // after bounce pads are generated (below) so it can avoid pad platforms;
+  // it draws from patternRng only, so deferring it perturbs no other stream.
+  const showcaseRemapIndices = new Set();
+  const showcaseMajorityPlan = applyShowcaseKindRemap(
+    platforms,
+    id,
+    gauntletGapIndex,
+    showcaseRemapIndices,
+  );
 
   // Anchors: at least one above every gap, plus a second candidate on
   // some harder / wider gaps. Lifts are measured from platform centres;
@@ -835,6 +898,46 @@ export function getStageData(stageId) {
       });
     }
   }
+  if (id === 50 && pattern === 'gauntlet' && gauntletGapIndex >= 0) {
+    // Stage 50 showcase: guarantee water under the gauntlet gap with its
+    // top ~3 below the lower flanking platform's top. If no hazard covers
+    // the gap midpoint, add one sized to the gap (same sizing as region 5
+    // water); if a covering plane sits at stream level, raise it instead.
+    const gauntletGap = gaps[gauntletGapIndex];
+    if (gauntletGap) {
+      const covering = hazards.filter(
+        (hazard) =>
+          hazard.kind === 'water' &&
+          Math.abs(hazard.position[0] - gauntletGap.midX) <= hazard.size[0] / 2 &&
+          Math.abs(hazard.position[2] - gauntletGap.midZ) <= hazard.size[2] / 2,
+      );
+      const lowerTop = Math.min(topOf(gauntletGap.a), topOf(gauntletGap.b));
+      const targetTop = lowerTop - 3;
+      const hasAtTargetHeight = covering.some(
+        (hazard) => Math.abs(hazard.position[1] + hazard.size[1] / 2 - targetTop) <= 0.5,
+      );
+      if (!hasAtTargetHeight && covering.length > 0) {
+        // A region-5 plane already covers the midpoint but sits at stream
+        // level; raise the closest covering plane to ~3 below the lower
+        // flanking top instead of stacking a duplicate hazard.
+        covering.sort((h1, h2) => {
+          const d1 =
+            (h1.position[0] - gauntletGap.midX) ** 2 + (h1.position[2] - gauntletGap.midZ) ** 2;
+          const d2 =
+            (h2.position[0] - gauntletGap.midX) ** 2 + (h2.position[2] - gauntletGap.midZ) ** 2;
+          return d1 - d2;
+        });
+        const hazard = covering[0];
+        hazard.position[1] = targetTop - hazard.size[1] / 2;
+      } else if (!hasAtTargetHeight) {
+        hazards.push({
+          position: [gauntletGap.midX, targetTop - 0.45, gauntletGap.midZ],
+          size: [gauntletGap.width + 6, 0.9, gauntletGap.width + 3],
+          kind: 'water',
+        });
+      }
+    }
+  }
   if (regionIndex === 4 || regionIndex === 6) {
     // Thorns tucked at platform corners/edges, never on landing centres.
     for (let i = 1; i < platforms.length - 1; i += 1) {
@@ -880,6 +983,93 @@ export function getStageData(stageId) {
     }
   }
 
+  // Moving platform spec: 'vertical' / 'gauntlet' stages in 1-based
+  // regionIndex >= 4 get exactly one mid-chain plank/log marked moving
+  // (never the first two or last two platforms). Checkpoint platforms are
+  // avoided when an alternative exists; if the eligible window holds no
+  // plank/log at all (e.g. stone/mushroom region pools), the chosen
+  // platform's kind becomes 'plank' (size/position unchanged).
+  // QP03 Phase 5 (bounce-pad x moving fix): selection runs here, after pads
+  // above are generated. A candidate conflicts when a pad lies inside its
+  // XZ footprint expanded by 1.0 (or its centre is within 3.5u XZ of a pad);
+  // pad-free candidates win when any exists, otherwise any eligible
+  // platform is used. Showcase-remapped platforms are avoided when an
+  // alternative exists so their curated kinds survive the plank conversion.
+  if ((pattern === 'vertical' || pattern === 'gauntlet') && regionIndex >= 4) {
+    const checkpointIndices = new Set();
+    let previewCheckpointCount = 0;
+    if (regionIndex === 2) previewCheckpointCount = 1;
+    else if (regionIndex >= 3 && regionIndex <= 5) previewCheckpointCount = 1;
+    else if (regionIndex >= 6) previewCheckpointCount = platforms.length >= 9 ? 2 : 1;
+    if (previewCheckpointCount > 0 && platforms.length > 2) {
+      const picks =
+        previewCheckpointCount === 1
+          ? [Math.floor(platforms.length / 2)]
+          : [Math.floor(platforms.length / 3), Math.floor((2 * platforms.length) / 3)];
+      for (const pick of picks) {
+        checkpointIndices.add(clamp(pick, 1, platforms.length - 2));
+      }
+    }
+    const eligible = [];
+    for (let i = 2; i <= platforms.length - 3; i += 1) eligible.push(i);
+    const isMovableKind = (platform) => platform.kind === 'plank' || platform.kind === 'log';
+    const conflictsWithBouncePad = (platform) =>
+      bouncePads.some((pad) => {
+        const inExpandedFootprint =
+          Math.abs(pad.position[0] - platform.position[0]) <= platform.size[0] / 2 + 1.0 &&
+          Math.abs(pad.position[2] - platform.position[2]) <= platform.size[2] / 2 + 1.0;
+        const dx = pad.position[0] - platform.position[0];
+        const dz = pad.position[2] - platform.position[2];
+        return inExpandedFootprint || dx * dx + dz * dz < 3.5 * 3.5;
+      });
+    const padFree = eligible.filter((i) => !conflictsWithBouncePad(platforms[i]));
+    const pool = padFree.length > 0 ? padFree : eligible;
+    // Preference tiers (original movable/checkpoint order, with showcase
+    // remap avoidance refined inside each tier so a curated kind is only
+    // converted when no same-tier alternative exists).
+    const tiers = [
+      (i) =>
+        isMovableKind(platforms[i]) &&
+        !checkpointIndices.has(i) &&
+        !showcaseRemapIndices.has(i),
+      (i) => isMovableKind(platforms[i]) && !checkpointIndices.has(i),
+      (i) => !checkpointIndices.has(i) && !showcaseRemapIndices.has(i),
+      (i) => !checkpointIndices.has(i),
+      (i) => isMovableKind(platforms[i]) && !showcaseRemapIndices.has(i),
+      (i) => isMovableKind(platforms[i]),
+      (i) => !showcaseRemapIndices.has(i),
+      () => true,
+    ];
+    let candidates = [];
+    for (const tier of tiers) {
+      candidates = pool.filter(tier);
+      if (candidates.length > 0) break;
+    }
+    const chosenIndex = candidates[Math.floor(patternRng() * candidates.length)];
+    if (!isMovableKind(platforms[chosenIndex])) platforms[chosenIndex].kind = 'plank';
+    platforms[chosenIndex].moving = {
+      axis: 'x',
+      amplitude: randRange(patternRng, 1.2, 2.2),
+      speed: randRange(patternRng, 0.5, 0.9),
+      phase: randRange(patternRng, 0, Math.PI * 2),
+    };
+  }
+
+  // Majority showcases (40/70): if moving selection converted a remapped
+  // platform to 'plank', restore the >=60% share on a non-moving platform.
+  if (showcaseMajorityPlan) {
+    const { kind, targetCount, order } = showcaseMajorityPlan;
+    const countTargetKind = () => platforms.filter((p) => p.kind === kind).length;
+    for (const index of order) {
+      if (countTargetKind() >= targetCount) break;
+      const platform = platforms[index];
+      if (platform && !platform.moving && platform.kind !== 'porch' && platform.kind !== kind) {
+        platform.kind = kind;
+        showcaseRemapIndices.add(index);
+      }
+    }
+  }
+
   // Checkpoints -------------------------------------------------------------
   const checkpoints = [];
   let checkpointCount = 0;
@@ -922,6 +1112,10 @@ export function getStageData(stageId) {
     wind = { x: round2(randRange(rng, -0.5, 0.5)), z: round2(randRange(rng, -0.3, 0.3)) };
   } else if (regionIndex === 10) {
     wind = { x: round2(randRange(rng, -0.3, 0.3)), z: 0 };
+  }
+  if (id === 80) {
+    // Stage 80 showcase: stronger canopy wind, capped at |wind.x| <= 6.
+    wind = { x: clamp(round2(wind.x * 1.5), -6, 6), z: wind.z };
   }
 
   // Optional side / rest platforms (branch / gauntlet): inserted into the
@@ -1005,6 +1199,41 @@ export function getStageData(stageId) {
       const inserted = insertionsAfter.get(index);
       if (inserted) finalPlatforms.push(...inserted);
     });
+  }
+
+  if (id === 50) {
+    // QP03 verifier fix: the showcase water guarantee must target the widest
+    // FINAL gap (after the optional rest platform splits the gauntlet gap),
+    // not just the internal pre-insertion gauntlet gap.
+    let widest = null;
+    for (let i = 0; i < finalPlatforms.length - 1; i += 1) {
+      const a = finalPlatforms[i];
+      const b = finalPlatforms[i + 1];
+      const edgeGap = Math.abs(a.position[2] - b.position[2]) - a.size[2] / 2 - b.size[2] / 2;
+      if (!widest || edgeGap > widest.gap) widest = { a, b, gap: edgeGap };
+    }
+    if (widest) {
+      const midX = (widest.a.position[0] + widest.b.position[0]) / 2;
+      const midZ = (widest.a.position[2] + widest.b.position[2]) / 2;
+      const targetTop = Math.min(topOf(widest.a), topOf(widest.b)) - 3;
+      const covering = hazards.find(
+        (h) =>
+          h.kind === 'water' &&
+          Math.abs(h.position[0] - midX) <= h.size[0] / 2 &&
+          Math.abs(h.position[2] - midZ) <= h.size[2] / 2,
+      );
+      if (covering) {
+        if (Math.abs(covering.position[1] + covering.size[1] / 2 - targetTop) > 0.6) {
+          covering.position[1] = targetTop - covering.size[1] / 2;
+        }
+      } else {
+        hazards.push({
+          position: [midX, targetTop - 0.45, midZ],
+          size: [widest.gap + 6, 0.9, widest.gap + 3],
+          kind: 'water',
+        });
+      }
+    }
   }
 
   return {

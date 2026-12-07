@@ -176,6 +176,22 @@ export class Game {
     this.camCtrl = new ThirdPersonCamera(this.camera, this.renderer.domElement);
     this.camCtrl.setSensitivity(this.save.sensitivity || 1);
 
+    // Anchor highlight: pulsing ring+sphere on the best available anchor
+    // (and a white marker on the engaged anchor while swinging).
+    this.anchorHint = new THREE.Group();
+    this.anchorHintMat = new THREE.MeshBasicMaterial({ color: 0xffd76a, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false });
+    const hintBall = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), this.anchorHintMat);
+    const hintRing = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.05, 8, 24), this.anchorHintMat);
+    this.anchorHint.add(hintBall, hintRing);
+    this.anchorHint.visible = false;
+    this.scene.add(this.anchorHint);
+    this._seenHints = new Set(this.save.hints || []);
+    this._attachCount = 0;
+    this._movedDist = 0;
+    this._prevSwinging = false;
+    this._lastToastAt = -10;
+    this._lastPosForMove = new THREE.Vector3();
+
     // Web visuals: taut cylinder + sagging line + miss tracer.
     this.webGroup = new THREE.Group();
     const webMat = new THREE.MeshBasicMaterial({ color: 0xfffdf2, transparent: true, opacity: 0.95 });
@@ -269,6 +285,7 @@ export class Game {
     document.addEventListener('mouseup', (e) => {
       if (e.button !== 0) return;
       if (this.mouseDown && this.controller.swinging) {
+        this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffffff, 8, 1.6, 1);
         this.controller.releaseWeb(false);
         this.audio.sfx('webRelease');
       }
@@ -305,6 +322,7 @@ export class Game {
       if (this.state === 'playing') {
         if (e.code === 'Space' && !e.repeat) {
           if (this.controller.swinging) {
+            this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffe9a8, 10, 1.8, 1.2);
             this.controller.releaseWeb(true);
             this.audio.sfx('webRelease');
             this.audio.sfx('jump');
@@ -474,6 +492,9 @@ export class Game {
       return out;
     };
     this._simTime = 0;
+    this._movedDist = 0;
+    this._lastPosForMove.copy(this.runtime.startPosition);
+    if (this.anchorHint) this.anchorHint.visible = false;
     this._accumulator = 0;
     this._hitStop = 0;
     this._grace = 0;
@@ -576,9 +597,7 @@ export class Game {
     const rawName = sd.name || '';
     const title = /^stage\s*\d+/i.test(rawName) ? rawName : `Stage ${stageId} — ${rawName}`;
     this.ui.toast(title, sd.regionName || '');
-    if (stageId === 1) {
-      setTimeout(() => this.state === 'playing' && this.ui.toast('Hold Left Mouse — shoot a web & swing!', 'WASD to move · Space to jump · Shift to boost'), 2600);
-    }
+    // Stage-1 onboarding runs through the contextual hint system in the loop.
     this._requestLock();
   }
 
@@ -667,6 +686,27 @@ export class Game {
     this.ui.toast('Almost home…', 'Someone is waiting on the porch.');
   }
 
+  /** Wide two-shot camera for the homecoming (finale + stage-100 completion). */
+  _updateFinaleCamera(dt, distMul = 1) {
+    const p = this.controller.position;
+    const humanPos = this._finaleHumanPos || this.runtime.goalPosition;
+    const rest = this._finaleRest || p;
+    _finMid.copy(p).add(humanPos).multiplyScalar(0.5);
+    _finMid.y = rest.y + 2.0;
+    _finCam.copy(rest).sub(humanPos); _finCam.y = 0;
+    if (_finCam.lengthSq() < 0.01) _finCam.set(0, 0, 1);
+    _finCam.normalize();
+    const camSideX = -_finCam.z, camSideZ = _finCam.x;
+    // From the spider's side, never inside the human or the house wall.
+    _finCam.set(
+      rest.x + _finCam.x * 8.5 * distMul + camSideX * 4.5 * distMul,
+      rest.y + 3.4 * distMul,
+      rest.z + _finCam.z * 8.5 * distMul + camSideZ * 4.5 * distMul,
+    );
+    this.camera.position.lerp(_finCam, 1 - Math.exp(-1.4 * dt));
+    this.camera.lookAt(_finMid);
+  }
+
   _finishFinale() {
     this.audio.setFinale(false);
     const arm = this.runtime.human?.armR;
@@ -727,13 +767,107 @@ export class Game {
     for (const box of rt.colliders) {
       _losBox.copy(box).expandByScalar(-0.18);
       if (this._webRaycaster.ray.intersectsBox(_losBox, _losHit)) {
-        if (_losHit.distanceTo(from) < dist - 1.0) return true;
+        const hitDist = _losHit.distanceTo(from);
+        // Ignore hits in the first 1.2u: the ledge you're falling past must
+        // not veto the rescue web to the branch directly above it.
+        if (hitDist > 1.2 && hitDist < dist - 1.0) return true;
       }
     }
     if (rt.occluders && rt.occluders.length) {
       if (this._webRaycaster.intersectObjects(rt.occluders, false).length) return true;
     }
     return false;
+  }
+
+  /** Show a contextual onboarding hint once (persisted), rate-limited by toasts. */
+  _hint(id, title, sub = '') {
+    if (this._seenHints.has(id)) return;
+    if (!this._pendingHints) this._pendingHints = [];
+    if (this._elapsed - this._lastToastAt < 2.5) {
+      // Queue instead of dropping: one-frame transitions (e.g. web release)
+      // would otherwise lose the hint forever if it fires too soon after
+      // the previous toast.
+      if (!this._pendingHints.some((h) => h.id === id)) this._pendingHints.push({ id, title, sub });
+      return;
+    }
+    this._showHint(id, title, sub);
+  }
+
+  _showHint(id, title, sub) {
+    this._seenHints.add(id);
+    this.save.hints = [...this._seenHints];
+    writeSave(this.save);
+    this._lastToastAt = this._elapsed;
+    this.ui.toast(title, sub);
+  }
+
+  /** Flush one queued hint when the toast rate-limit window has passed. */
+  _flushPendingHint() {
+    if (!this._pendingHints?.length) return;
+    if (this._elapsed - this._lastToastAt < 2.5) return;
+    const next = this._pendingHints.shift();
+    if (next && !this._seenHints.has(next.id)) this._showHint(next.id, next.title, next.sub);
+  }
+
+  /** Contextual Stage-1 tutorial steps + first-time swing milestones (any stage). */
+  _updateOnboarding() {
+    this._flushPendingHint();
+    const ctl = this.controller;
+    const dx = ctl.position.x - this._lastPosForMove.x;
+    const dz = ctl.position.z - this._lastPosForMove.z;
+    this._movedDist += Math.hypot(dx, dz);
+    this._lastPosForMove.copy(ctl.position);
+
+    if (this.stageId === 1) {
+      if (!this._seenHints.has('move') && this._movedDist > 2.5) {
+        this._hint('move', 'Walk with WASD', 'The grass is springy — SPACE jumps the gaps.');
+      }
+      if (!this._seenHints.has('jump') && ctl.grounded &&
+          ctl.position.z < this.runtime.startPosition.z - 5) {
+        this._hint('jump', 'SPACE to jump', 'Aim for the next branch, or leap the gap.');
+      }
+      // After walking (move hint seen) and genuinely airborne — not the
+      // spawn snap-gap fall in the first frames.
+      if (!this._seenHints.has('aim') && this._seenHints.has('move') && this._movedDist > 1.5 &&
+          !ctl.grounded && !ctl.swinging && (ctl.mode === 'jump' || ctl.mode === 'fall')) {
+        this._hint('aim', 'Aim with the mouse', 'HOLD Left Mouse to shoot a web at the glowing branch.');
+      }
+      if (!this._seenHints.has('swing') && this._attachCount === 1) {
+        this._hint('swing', "You're swinging!", 'Pump with WASD · release Left Mouse to fly · SPACE springs off.');
+      }
+    }
+    if (!this._seenHints.has('release') && this._prevSwinging && !ctl.swinging) {
+      this._hint('release', 'Did you feel that?', 'Release at the top of the arc to soar further.');
+    }
+    if (!this._seenHints.has('reattach') && this._attachCount >= 2) {
+      this._hint('reattach', 'Mid-air reattach!', 'Shoot a new web before you land to chain swings together.');
+    }
+    this._prevSwinging = ctl.swinging;
+  }
+
+  /** Pulsing marker on the best visible anchor (or the engaged one while swinging). */
+  _updateAnchorHint() {
+    const ctl = this.controller;
+    if (this.state !== 'playing') { this.anchorHint.visible = false; return; }
+    const origin = _hintOrigin.copy(this.renderPos); origin.y += 0.55;
+    let target = null;
+    let engaged = false;
+    if (ctl.swinging) {
+      target = ctl.swing.anchor;
+      engaged = true;
+    } else {
+      const aim = this.camCtrl.aimDirection(_hintAim);
+      const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, 52, (a, b) => this._isWebBlocked(a, b));
+      if (hit) target = hit.anchor;
+    }
+    if (!target) { this.anchorHint.visible = false; return; }
+    this.anchorHint.visible = true;
+    this.anchorHint.position.copy(target);
+    this.anchorHint.lookAt(this.camera.position);
+    const pulse = 1 + Math.sin(this._elapsed * 6) * 0.14;
+    this.anchorHint.scale.setScalar((engaged ? 0.75 : 1) * pulse);
+    this.anchorHintMat.color.setHex(engaged ? 0xfff6e0 : 0xffd76a);
+    this.anchorHintMat.opacity = engaged ? 0.4 : 0.6;
   }
 
   _tryAttachWeb() {
@@ -745,7 +879,8 @@ export class Game {
     if (hit) {
       this.controller.attachWeb(hit.anchor);
       this.audio.sfx('webAttach');
-      this.burst(hit.anchor, 0xffffff, 6, 1.2, 0.5);
+      this._attachCount++;
+      this.burst(hit.anchor, 0xffffff, 10, 1.6, 0.8);
     } else {
       // Miss tracer along the aim direction.
       const end = origin.clone().addScaledVector(aim, 34);
@@ -803,6 +938,12 @@ export class Game {
       if (!cp.activated && center.distanceTo(cp.position.clone().add(_halfUp)) < 2.1) {
         cp.activated = true;
         this.respawnPoint.copy(cp.position);
+        this.spider.setCelebrate();
+        if (!this._seenHints.has('checkpoint')) {
+          this._seenHints.add('checkpoint');
+          this.save.hints = [...this._seenHints];
+          writeSave(this.save);
+        }
         this.audio.sfx('checkpoint', this._panFor(cp.position));
         this.burst(cp.position.clone().add(_halfUp), 0xffd76a, 24, 3.5, 4);
         this.ui.toast('Checkpoint 🌸', 'The little flower remembers you.');
@@ -853,6 +994,11 @@ export class Game {
         this.webCylinder.visible = true;
         this.webLine.visible = false;
         _placeCylinder(this.webCylinder, anchor, body);
+        // Tension feedback: the strand warms in colour and thickens under load.
+        const thick = 1 + ctl.tension * 0.9;
+        this.webCylinder.scale.x = thick;
+        this.webCylinder.scale.z = thick;
+        this.webCylinder.material.color.copy(_webCold).lerp(_webHot, ctl.tension);
       } else {
         this.webCylinder.visible = false;
         this.webLine.visible = true;
@@ -955,21 +1101,8 @@ export class Game {
         }
       }
 
-      // Camera: slow settle into a wide two-shot of spider + human, framed
-      // from the spider's side (never inside the human or the house wall).
-      _finMid.copy(p).add(humanPos).multiplyScalar(0.5);
-      _finMid.y = rest.y + 2.0;
-      _finCam.copy(rest).sub(humanPos); _finCam.y = 0;
-      if (_finCam.lengthSq() < 0.01) _finCam.set(0, 0, 1);
-      _finCam.normalize();
-      const camSideX = -_finCam.z, camSideZ = _finCam.x;
-      _finCam.set(
-        rest.x + _finCam.x * 8.5 + camSideX * 4.5,
-        rest.y + 3.4,
-        rest.z + _finCam.z * 8.5 + camSideZ * 4.5,
-      );
-      this.camera.position.lerp(_finCam, 1 - Math.exp(-1.4 * dt));
-      this.camera.lookAt(_finMid);
+      // Camera: slow settle into a wide two-shot of spider + human.
+      this._updateFinaleCamera(dt, 1);
 
       this.worldBuilder.update(dt, this._elapsed, p);
       this._updateSun();
@@ -985,7 +1118,8 @@ export class Game {
       this.controller.velocity.multiplyScalar(1 - Math.min(1, dt * 3));
       this.spider.update(dt, { mode: 'victory', speed: 0, velocity: this.controller.velocity, tension: 0 });
       this.worldBuilder.update(dt, this._elapsed, this.controller.position);
-      this.camCtrl.update(dt, this.controller.position, this.controller.velocity, rt.colliders, rt.occluders);
+      if (this.stageId === TOTAL_STAGES) this._updateFinaleCamera(dt, 1.3); // keep the wide homecoming framing
+      else this.camCtrl.update(dt, this.controller.position, this.controller.velocity, rt.colliders, rt.occluders);
       this._updateSun();
       this._updateParticles(dt);
       if (this._completeTimer <= 0) {
@@ -1082,6 +1216,27 @@ export class Game {
 
     // Spider animation state (freezes during hit-stop via timeScale).
     this._computeFootPlant(rt.colliders);
+    this._updateOnboarding();
+    this._updateAnchorHint();
+    // Curiosity target: nearest dew / the goal flower when close.
+    let lookTarget = null;
+    let lookDistSq = 49; // 7u
+    for (const c of rt.collectibles) {
+      if (c.taken) continue;
+      const d = c.position.distanceToSquared(this.renderPos);
+      if (d < lookDistSq) { lookDistSq = d; lookTarget = c.position; }
+    }
+    if (!lookTarget && this.renderPos.distanceToSquared(rt.goalPosition) < 100) lookTarget = rt.goalPosition;
+    // Landing anticipation: falling fast toward a surface just below.
+    let landingSoon = false;
+    if (!this.controller.grounded && this.controller.velocity.y < -4) {
+      const g = groundHeightAt(this.renderPos.x, this.renderPos.z, rt.colliders);
+      landingSoon = g !== null && g < this.renderPos.y + 0.2 && g > this.renderPos.y - 2.4;
+    }
+    // Speed streaks at big momentum.
+    if (hSpeed > 15 && Math.floor(this._elapsed * 60) % 2 === 0) {
+      this.burst(this.renderPos, 0xffffff, 1, 0.7, 0.5);
+    }
     this.spider.update(dt * timeScale, {
       mode: this.controller.mode,
       speed: hSpeed,
@@ -1089,6 +1244,8 @@ export class Game {
       tension: this.controller.tension,
       grounded: this.controller.grounded,
       footPlantY: this._footPlantY,
+      lookTarget,
+      landingSoon,
     });
 
     this.worldBuilder.update(dt, this._elapsed, this.renderPos);
@@ -1159,6 +1316,10 @@ function getStageSafeName(stage) {
   return stage ? stage.name : '';
 }
 
+const _webCold = new THREE.Color(0xfffdf2);
+const _webHot = new THREE.Color(0xffb056);
+const _hintOrigin = new THREE.Vector3();
+const _hintAim = new THREE.Vector3();
 const _losDir = new THREE.Vector3();
 const _losHit = new THREE.Vector3();
 const _losBox = new THREE.Box3();

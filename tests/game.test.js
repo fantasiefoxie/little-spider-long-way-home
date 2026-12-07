@@ -441,6 +441,35 @@ describe('QP03 Phase 0 — moving platform synchronisation', () => {
   });
 });
 
+describe('QP03 spider personality — gaze', () => {
+  it('turns the head toward a side look-target (regression: self-subtraction bug)', async () => {
+    // Spider constructor builds a canvas texture — stub a minimal DOM canvas
+    // (merge over any stub an earlier test installed; order-independent).
+    globalThis.document = {
+      ...(globalThis.document || {}),
+      createElement: () => ({
+        width: 0, height: 0,
+        getContext: () => ({
+          createLinearGradient: () => ({ addColorStop() {} }),
+          fillRect() {}, beginPath() {}, ellipse() {}, fill() {},
+        }),
+      }),
+      addEventListener() {},
+      pointerLockElement: null,
+    };
+    const { Spider } = await import('../src/player/Spider.js');
+    const spider = new Spider();
+    const state = (lookTarget) => ({
+      mode: 'idle', speed: 0, velocity: new THREE2.Vector3(), tension: 0, grounded: true, lookTarget,
+    });
+    spider.update(0.05, state(new THREE2.Vector3(3, 0.6, 2)));
+    for (let i = 0; i < 40; i++) spider.update(1 / 60, state(new THREE2.Vector3(3, 0.6, 2)));
+    expect(spider.headYaw).toBeGreaterThan(0.35); // looking right-forward
+    for (let i = 0; i < 80; i++) spider.update(1 / 60, state(new THREE2.Vector3(-3, 0.6, 2)));
+    expect(spider.headYaw).toBeLessThan(-0.35); // swings to the other side
+  });
+});
+
 describe('Save validation', () => {
   it('unlocks monotonically and counts dew without duplicates', () => {
     const store = new Map();

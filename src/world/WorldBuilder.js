@@ -388,7 +388,14 @@ const flowerHeadGeom = () => sharedGeom('flowerHead', () => new THREE.SphereGeom
 const flowerStemGeom = () => sharedGeom('flowerStem', () => new THREE.CylinderGeometry(0.018, 0.028, 0.5, 5).translate(0, 0.25, 0));
 const fernGeom = () => sharedGeom('fern', () => new THREE.ConeGeometry(0.17, 1.8, 6).translate(0, 0.9, 0));
 const thornGeom = () => sharedGeom('thorn', () => new THREE.ConeGeometry(0.09, 0.65, 6).translate(0, 0.32, 0));
-const silConeGeom = () => sharedGeom('silCone', () => new THREE.ConeGeometry(1, 1, 8).translate(0, 0.5, 0));
+const silBlobGeom = () => sharedGeom('silBlob', () => new THREE.IcosahedronGeometry(1, 1));
+const litterGeom = () => sharedGeom('litter', () => new THREE.CircleGeometry(1, 10));
+const pebbleGeom = () => sharedGeom('pebble', () => new THREE.IcosahedronGeometry(1, 0));
+const cocoonGeom = () => sharedGeom('cocoon', () => new THREE.CapsuleGeometry(0.06, 0.16, 3, 8));
+const beetleBodyGeom = () => sharedGeom('beetleBody', () => new THREE.CapsuleGeometry(0.09, 0.22, 3, 8));
+const beetleHeadGeom = () => sharedGeom('beetleHead', () => new THREE.SphereGeometry(0.09, 8, 6));
+const acornBodyGeom = () => sharedGeom('acornBody', () => new THREE.ConeGeometry(0.14, 0.3, 10));
+const acornCapGeom = () => sharedGeom('acornCap', () => new THREE.SphereGeometry(0.17, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2));
 const silTrunkGeom = () => sharedGeom('silTrunk', () => new THREE.CylinderGeometry(0.13, 0.22, 1, 6).translate(0, 0.5, 0));
 const fallingLeafGeom = () => sharedGeom('fallLeaf', () => new THREE.PlaneGeometry(0.18, 0.23));
 const wingGeom = () => sharedGeom('wing', () => new THREE.CircleGeometry(0.26, 12).scale(1, 0.68, 1).translate(0.26, 0, 0));
@@ -413,6 +420,7 @@ export class WorldBuilder {
     this._fallLeaves = null;
     this._fallLeavesData = [];
     this._butterflies = [];
+    this._beetles = [];
     this._lodTrees = []; // {x, z, detail:[meshes], far} — distance-LOD registry
     this._lodTimer = 0;
     this._flowerGroup = null;
@@ -688,7 +696,10 @@ export class WorldBuilder {
   _makeTree(x, z, groundY, height, rand, palette, occluders) {
     const g = new THREE.Group();
     g.position.set(x, groundY, z);
-    const trunkH = height * 0.58;
+    // QP03 tree archetypes (region-gated): 0 young / 2 tall / 6 twisted / 7 canopy.
+    const region = this._regionIndex;
+    const effHeight = height * (region === 0 ? 0.78 : 1);
+    const trunkH = effHeight * 0.58 * (region === 2 ? 1.35 : 1);
     const lowerGeo = jitterByPosition(new THREE.CylinderGeometry(0.55, 0.95, trunkH, 12, 4), 0.06, rand);
     const lower = new THREE.Mesh(lowerGeo, barkMat());
     lower.position.y = trunkH / 2;
@@ -696,28 +707,49 @@ export class WorldBuilder {
     g.add(lower);
     occluders.push(lower);
 
-    const bendX = rr(rand, -0.9, 0.9);
-    const bendZ = rr(rand, -0.9, 0.9);
-    const upperH = height * 0.42;
+    const bendMul = region === 6 ? 2.2 : 1;
+    const bendX = rr(rand, -0.9, 0.9) * bendMul;
+    const bendZ = rr(rand, -0.9, 0.9) * bendMul;
+    const upperH = effHeight * 0.42;
     const upperGeo = jitterByPosition(new THREE.CylinderGeometry(0.3, 0.55, upperH, 10, 3), 0.05, rand);
     const upper = new THREE.Mesh(upperGeo, barkMat());
     upper.position.set(bendX * 0.55, trunkH + upperH / 2 - 0.4, bendZ * 0.55);
-    upper.rotation.set(bendZ * 0.14, 0, -bendX * 0.14);
+    const upperRotMul = region === 6 ? 1.6 : 1;
+    upper.rotation.set(bendZ * 0.14 * upperRotMul, 0, -bendX * 0.14 * upperRotMul);
     upper.castShadow = true;
     g.add(upper);
 
     // Detail meshes swapped out by distance LOD (see update()).
     const detailMeshes = [];
 
+    // Trunk moss: 2-3 small flattened blobs hugging the lower trunk surface.
+    const mossCount = 2 + Math.floor(rand() * 2); // 2..3
+    for (let i = 0; i < mossCount; i++) {
+      const f = rr(rand, 0.3, 0.7);
+      const trunkR = 0.95 + (0.55 - 0.95) * f; // lower-trunk taper (0.95 -> 0.55)
+      const ang = rand() * Math.PI * 2;
+      const mossBlob = blobMesh(pick(rand, palette.moss), rand, 0.12, 10, 8);
+      const ms = rr(rand, 0.35, 0.6);
+      mossBlob.scale.set(ms, ms * rr(rand, 0.3, 0.45), ms * rr(rand, 0.7, 1));
+      mossBlob.position.set(
+        Math.cos(ang) * trunkR * 0.92,
+        trunkH * f,
+        Math.sin(ang) * trunkR * 0.92,
+      );
+      mossBlob.rotation.y = -ang;
+      g.add(mossBlob);
+      detailMeshes.push(mossBlob);
+    }
+
     // limbs reaching into the canopy
     for (let i = 0; i < 3; i++) {
-      const limbLen = rr(rand, 2, 3.4);
+      const limbLen = rr(rand, 2, 3.4) * (region === 7 ? 1.6 : 1);
       const limb = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.2, limbLen, 8), barkMat());
       const holder = new THREE.Group();
       holder.position.set(bendX * 0.7, trunkH + upperH * rr(rand, 0.45, 0.8), bendZ * 0.7);
       holder.rotation.y = rand() * Math.PI * 2;
       limb.position.y = limbLen / 2;
-      limb.rotation.z = rr(rand, 0.55, 0.95);
+      limb.rotation.z = rr(rand, 0.55, 0.95) * (region === 7 ? 0.55 : 1); // region 7 canopy: longer, more horizontal limbs
       limb.castShadow = true;
       holder.add(limb);
       g.add(holder);
@@ -740,13 +772,19 @@ export class WorldBuilder {
       detailMeshes.push(holder);
     }
 
-    const canopyY = trunkH + upperH * 0.72;
+    const canopyY = trunkH + upperH * 0.72 + (region === 2 ? upperH * 0.35 : 0);
     const canopyCenter = new THREE.Vector3(bendX * 0.8, canopyY, bendZ * 0.8);
-    const blobs = 4 + Math.floor(rand() * 3); // 4..6
+    let blobs = 4 + Math.floor(rand() * 3); // 4..6
+    let blobScaleMul = 1;
+    if (region === 0) blobs += 1; // young: one extra, rounder blob
+    else if (region === 2) { blobs -= 1; blobScaleMul = 0.85; } // tall: fewer, smaller blobs
+    else if (region === 6) { blobs = 3; blobScaleMul = 1.25; } // twisted: 3 larger blobs
+    const blobYFactor = region === 0 ? 0.58 * 0.72 : region === 7 ? 0.58 * 0.42 : 0.58;
+    const blobXzMul = region === 7 ? 1.2 : 1; // canopy: wider/flatter blobs
     for (let i = 0; i < blobs; i++) {
       const b = blobMesh(pick(rand, palette.canopy), rand, 0.18, 14, 10);
-      const s = rr(rand, 1.8, 3.3) * (height / 14);
-      b.scale.set(s, s * 0.58, s * rr(rand, 0.85, 1.15));
+      const s = rr(rand, 1.8, 3.3) * (effHeight / 14) * blobScaleMul;
+      b.scale.set(s * blobXzMul, s * blobYFactor, s * rr(rand, 0.85, 1.15) * blobXzMul);
       b.position.set(
         canopyCenter.x + rr(rand, -1.9, 1.9),
         canopyY + rr(rand, -0.6, 1.4),
@@ -754,6 +792,7 @@ export class WorldBuilder {
       );
       b.rotation.y = rand() * Math.PI;
       if (i >= 2) detailMeshes.push(b); // far LOD keeps the first two canopy blobs
+      occluders.push(b); // canopy masses count as camera obstacles (QP03: spawn-inside-canopy fix)
       g.add(b);
     }
     this._lodTrees.push({ x, z, detail: detailMeshes, far: false });
@@ -1344,11 +1383,18 @@ export class WorldBuilder {
       trunk.scale.set(1.4, 2.2, 1.4);
       trunk.position.set(tx, groundY, tz);
       group.add(trunk);
-      const cone = new THREE.Mesh(silConeGeom(), silMat);
-      const ch = rr(rand, 4.5, 7.5);
-      cone.scale.set(rr(rand, 2.9, 4.3), ch, rr(rand, 2.9, 4.3));
-      cone.position.set(tx, groundY + 1.6, tz);
-      group.add(cone);
+      const r = rr(rand, 2.6, 4.2);
+      const h = rr(rand, 4.5, 7.5);
+      const lowerBlob = new THREE.Mesh(silBlobGeom(), silMat);
+      lowerBlob.scale.set(r, h * 0.5, r);
+      lowerBlob.position.set(tx, groundY + 1.6 + h * 0.26, tz);
+      lowerBlob.rotation.y = rand() * Math.PI * 2;
+      group.add(lowerBlob);
+      const upperBlob = new THREE.Mesh(silBlobGeom(), silMat);
+      upperBlob.scale.set(r * 0.62, h * 0.36, r * 0.62);
+      upperBlob.position.set(tx, groundY + 1.6 + h * 0.62, tz);
+      upperBlob.rotation.y = rand() * Math.PI * 2;
+      group.add(upperBlob);
     }
 
     // ------------------------------------------------------------ giant trees
@@ -1400,6 +1446,155 @@ export class WorldBuilder {
       platformGroups.push(pg);
       for (const c of platformColliders(p)) colliders.push(c);
       if (p.kind === 'mushroom') this._tinySideMushrooms(pg, p, rand);
+    }
+
+    // QP03 corner shrubs on ~40% of platforms (never centre-stage / on landings).
+    {
+      const shrubMat = stdMat(0x476b34, { roughness: 1 });
+      platforms.forEach((p, idx) => {
+        if (rand() >= 0.4) return;
+        const pg = platformGroups[idx];
+        if (!pg) return;
+        const [sx, sy, sz] = p.size;
+        const shrub = new THREE.Group();
+        shrub.position.set(
+          (rand() < 0.5 ? -1 : 1) * Math.max(0.3, sx / 2 - 0.6),
+          sy / 2,
+          (rand() < 0.5 ? -1 : 1) * Math.max(0.3, sz / 2 - 0.6),
+        );
+        shrub.rotation.y = rand() * Math.PI * 2;
+        for (let i = 0; i < 3; i++) {
+          const b = new THREE.Mesh(silBlobGeom(), shrubMat);
+          const s = rr(rand, 0.5, 0.9);
+          b.scale.set(s, s * rr(rand, 0.45, 0.65), s * rr(rand, 0.8, 1.1));
+          b.position.set(rr(rand, -0.35, 0.35), b.scale.y * 0.55, rr(rand, -0.35, 0.35));
+          b.rotation.y = rand() * Math.PI * 2;
+          shrub.add(b);
+        }
+        pg.add(shrub);
+      });
+    }
+
+    // QP03 ground litter: instanced fallen leaves around tree bases / stage bounds.
+    {
+      const COUNT = 170;
+      const litter = new THREE.InstancedMesh(litterGeom(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), COUNT);
+      litter.userData.noShadow = true;
+      litter.receiveShadow = true;
+      const dummy = this._dummy;
+      const cols = [0x5d8f3e, 0x7fb84d, 0xd9a441, 0x8a6238, 0x6b4a2a].map((c) => new THREE.Color(c));
+      const qFlat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+      const qYaw = new THREE.Quaternion();
+      const qTilt = new THREE.Quaternion();
+      const eTilt = new THREE.Euler();
+      const yAxis = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < COUNT; i++) {
+        let x, z;
+        if (treeInfos.length && rand() < 0.55) {
+          const t = pick(rand, treeInfos);
+          const ang = rand() * Math.PI * 2;
+          const rad = rr(rand, 0.8, 3.2);
+          x = t.x + Math.cos(ang) * rad;
+          z = t.z + Math.sin(ang) * rad;
+        } else {
+          x = rr(rand, cx - halfW - 4, cx + halfW + 4);
+          z = rr(rand, cz - halfL - 4, cz + halfL + 4);
+        }
+        const s = rr(rand, 0.1, 0.3);
+        dummy.position.set(x, groundY + 0.04, z);
+        qYaw.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
+        eTilt.set(rr(rand, -0.16, 0.16), 0, rr(rand, -0.16, 0.16));
+        qTilt.setFromEuler(eTilt);
+        dummy.quaternion.copy(qYaw).multiply(qTilt).multiply(qFlat);
+        dummy.scale.set(s * rr(rand, 0.8, 1.25), s, s);
+        dummy.updateMatrix();
+        litter.setMatrixAt(i, dummy.matrix);
+        litter.setColorAt(i, pick(rand, cols));
+      }
+      dummy.quaternion.identity();
+      dummy.scale.set(1, 1, 1);
+      litter.instanceMatrix.needsUpdate = true;
+      if (litter.instanceColor) litter.instanceColor.needsUpdate = true;
+      if (typeof litter.computeBoundingSphere === 'function') litter.computeBoundingSphere();
+      litter.frustumCulled = true;
+      group.add(litter);
+      this._disposableMats.add(litter.material);
+    }
+
+    // QP03 acorns at tree bases: instanced cone body + dome cap sharing transforms
+    // (cap +0.09y offset baked into its instance matrices).
+    {
+      const COUNT = 8;
+      const bodies = new THREE.InstancedMesh(acornBodyGeom(), stdMat(0x8a5a33, { roughness: 0.9 }), COUNT);
+      const caps = new THREE.InstancedMesh(acornCapGeom(), stdMat(0xc9a06a, { roughness: 0.9 }), COUNT);
+      bodies.userData.noShadow = true;
+      caps.userData.noShadow = true;
+      const dummy = this._dummy;
+      for (let i = 0; i < COUNT; i++) {
+        let bx, bz;
+        if (treeInfos.length) {
+          const t = pick(rand, treeInfos);
+          const ang = rand() * Math.PI * 2;
+          const rad = rr(rand, 0.9, 1.7);
+          bx = t.x + Math.cos(ang) * rad;
+          bz = t.z + Math.sin(ang) * rad;
+        } else {
+          bx = rr(rand, cx - halfW, cx + halfW);
+          bz = rr(rand, cz - halfL, cz + halfL);
+        }
+        const yaw = rand() * Math.PI * 2;
+        const s = rr(rand, 0.8, 1.3);
+        const baseY = groundY + 0.16 * s;
+        dummy.position.set(bx, baseY, bz);
+        dummy.rotation.set(Math.PI, yaw, 0); // cone inverted: point down
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        bodies.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(bx, baseY + 0.09, bz);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(s, s * 0.55, s);
+        dummy.updateMatrix();
+        caps.setMatrixAt(i, dummy.matrix);
+      }
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      bodies.instanceMatrix.needsUpdate = true;
+      caps.instanceMatrix.needsUpdate = true;
+      if (typeof bodies.computeBoundingSphere === 'function') bodies.computeBoundingSphere();
+      if (typeof caps.computeBoundingSphere === 'function') caps.computeBoundingSphere();
+      group.add(bodies, caps);
+    }
+
+    // QP03 pebbles near platform bases on the ground.
+    {
+      const COUNT = 36;
+      const pebbles = new THREE.InstancedMesh(pebbleGeom(), stdMat(0x8a8d84, { roughness: 0.95, flatShading: true }), COUNT);
+      pebbles.userData.noShadow = true;
+      const dummy = this._dummy;
+      for (let i = 0; i < COUNT; i++) {
+        let x, z;
+        if (platforms.length) {
+          const p = pick(rand, platforms);
+          const ang = rand() * Math.PI * 2;
+          x = p.position[0] + Math.cos(ang) * (p.size[0] / 2 + rr(rand, 0.4, 1.8));
+          z = p.position[2] + Math.sin(ang) * (p.size[2] / 2 + rr(rand, 0.4, 1.8));
+        } else {
+          x = rr(rand, cx - halfW, cx + halfW);
+          z = rr(rand, cz - halfL, cz + halfL);
+        }
+        const s = rr(rand, 0.08, 0.22);
+        const syScale = s * rr(rand, 0.45, 0.7);
+        dummy.position.set(x, groundY + syScale * 0.7, z);
+        dummy.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+        dummy.scale.set(s, syScale, s * rr(rand, 0.8, 1.2));
+        dummy.updateMatrix();
+        pebbles.setMatrixAt(i, dummy.matrix);
+      }
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      pebbles.instanceMatrix.needsUpdate = true;
+      if (typeof pebbles.computeBoundingSphere === 'function') pebbles.computeBoundingSphere();
+      group.add(pebbles);
     }
 
     // region 9/10 (and Garden Edge) dressing on platforms: fences, pots, cans
@@ -1496,6 +1691,13 @@ export class WorldBuilder {
       this._leafCluster(group, trunkEnd.clone().add(new THREE.Vector3(0, 1.7, 0)), 1.7, rand, palette);
       const tip = anchorPos.clone().addScaledVector(dir, branchLen / 2);
       this._leafCluster(group, tip.clone().add(new THREE.Vector3(0, 0.45, 0)), 1.25, rand, palette);
+      // QP03 cocoon hanging from some branch tips.
+      if (rand() < 0.35) {
+        const cocoon = new THREE.Mesh(cocoonGeom(), stdMat(0xf3e6cf, { roughness: 0.9 }));
+        cocoon.position.set(tip.x, tip.y - 0.32, tip.z);
+        cocoon.rotation.set(rr(rand, -0.18, 0.18), 0, rr(rand, -0.18, 0.18));
+        group.add(cocoon);
+      }
       this._leafCluster(group, anchorPos.clone().add(new THREE.Vector3(rr(rand, -0.4, 0.4), 0.55, rr(rand, -0.4, 0.4))), 0.9, rand, palette);
 
       // Deep Forest / Ancient: a hanging vine at the branch tip.
@@ -1636,6 +1838,131 @@ export class WorldBuilder {
       this._checkpointsAnim.push({ entry, mat: glowMat });
     }
 
+    // ------------------------------------------------------------ QP03 region landmarks (decor only, no colliders)
+    if (regionIndex === 3 && platforms.length >= 2) {
+      // Fallen Woods: giant fallen trunk spanning a middle gap.
+      const gapIdx = Math.min(platforms.length - 2, Math.floor(platforms.length / 2));
+      const pa = platforms[gapIdx];
+      const pb = platforms[gapIdx + 1];
+      const a = V3(pa.position);
+      const b = V3(pb.position);
+      const dirH = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
+      const centreDist = dirH.length();
+      if (centreDist > 1e-4) {
+        dirH.normalize();
+        const len = centreDist + 5;
+        const fallen = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, len, 14), barkMat());
+        fallen.position.set((a.x + b.x) / 2, Math.min(topOf(pa), topOf(pb)) - 2.4, (a.z + b.z) / 2);
+        fallen.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirH);
+        fallen.castShadow = fallen.receiveShadow = true;
+        group.add(fallen);
+        for (let i = 0; i < 2; i++) {
+          const mossBlob = blobMesh(pick(rand, palette.moss), rand, 0.1, 12, 8);
+          const along = (i === 0 ? -0.25 : 0.28) * len;
+          mossBlob.scale.set(rr(rand, 1.1, 1.7), rr(rand, 0.28, 0.42), rr(rand, 0.7, 1.0));
+          mossBlob.position.set(
+            fallen.position.x + dirH.x * along,
+            fallen.position.y + 1.02,
+            fallen.position.z + dirH.z * along,
+          );
+          mossBlob.rotation.y = Math.atan2(dirH.x, dirH.z);
+          group.add(mossBlob);
+        }
+      }
+    }
+    if (regionIndex === 6 && platforms.length >= 3) {
+      // Ancient Forest: hollow-trunk arch on a middle (non-moving) platform.
+      let archIdx = Math.floor(platforms.length / 2);
+      while (archIdx < platforms.length - 1 && platforms[archIdx].moving) archIdx++;
+      if (archIdx >= platforms.length - 1) archIdx = platforms.length - 2;
+      const p = platforms[archIdx];
+      const archMat = this._trackMat(barkMat().clone());
+      archMat.side = THREE.DoubleSide;
+      const arch = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 2.6, 18, 1, true), archMat);
+      arch.rotation.x = Math.PI / 2; // axis along Z (travel direction)
+      arch.position.set(p.position[0] + p.size[0] * 0.26, topOf(p) + 1.5, p.position[2]);
+      arch.castShadow = arch.receiveShadow = true;
+      group.add(arch);
+      const dark = new THREE.Mesh(new THREE.CircleGeometry(1.42, 18), stdMat(0x1a120b, { roughness: 1 }));
+      dark.position.set(arch.position.x, arch.position.y, arch.position.z - 1.28);
+      group.add(dark);
+    }
+    if (regionIndex === 7) {
+      // Wild Canopy: distant canopy islands below the route.
+      for (let i = 0; i < 3; i++) {
+        const side = i % 2 === 0 ? 1 : -1;
+        const baseX = cx + side * (halfW + rr(rand, 13, 18));
+        const baseZ = minZ + (maxZ - minZ) * ((i + 0.5) / 3) + rr(rand, -3, 3);
+        const baseY = minTopY - 9;
+        for (let j = 0; j < 3; j++) {
+          const blob = blobMesh(pick(rand, palette.canopy), rand, 0.14, 14, 10);
+          blob.scale.set(rr(rand, 3, 4.6), rr(rand, 0.8, 1.25), rr(rand, 2.6, 4.2));
+          blob.position.set(
+            baseX + rr(rand, -1.6, 1.6),
+            baseY + rr(rand, -0.4, 0.5),
+            baseZ + rr(rand, -1.6, 1.6),
+          );
+          blob.rotation.y = rand() * Math.PI;
+          group.add(blob);
+        }
+      }
+    }
+    if (regionIndex === 8) {
+      // Forest Boundary: a giant shovel leaning on a stone/plank platform corner.
+      const candidates = platforms
+        .map((p, idx) => ({ p, idx }))
+        .filter((e) => e.p.kind === 'stone' || e.p.kind === 'plank');
+      if (candidates.length) {
+        const { p, idx } = pick(rand, candidates);
+        const pg = platformGroups[idx];
+        const shovel = new THREE.Group();
+        shovel.position.set(
+          (rand() < 0.5 ? -1 : 1) * Math.max(0.4, p.size[0] / 2 - 0.7),
+          p.size[1] / 2,
+          (rand() < 0.5 ? -1 : 1) * Math.max(0.4, p.size[2] / 2 - 0.7),
+        );
+        shovel.rotation.y = rand() * Math.PI * 2;
+        const holder = new THREE.Group();
+        holder.rotation.z = 1.1;
+        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.6, 10), stdMat(0x9aa0a6, { roughness: 0.35, metalness: 0.6 }));
+        blade.scale.set(1, 1, 0.28);
+        blade.rotation.x = Math.PI;
+        blade.position.y = 0.24;
+        blade.castShadow = true;
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 8), woodMat());
+        handle.position.y = 0.45 + 1.1;
+        handle.castShadow = true;
+        holder.add(blade, handle);
+        shovel.add(holder);
+        pg.add(shovel);
+      }
+    }
+    if (regionIndex === 4) {
+      // Streamlands: wet glossy rocks at the edges of the first water hazard.
+      const firstWater = hazardsData.find((hz) => hz.kind === 'water');
+      if (firstWater) {
+        const pos = V3(firstWater.position);
+        const size = firstWater.size || [3, 0.4, 3];
+        const wetMat = stdMat(0x596068, { roughness: 0.35 });
+        const rockCount = 3 + Math.floor(rand() * 2); // 3..4
+        for (let i = 0; i < rockCount; i++) {
+          let rx, rz;
+          const edge = i % 4;
+          if (edge === 0) { rx = pos.x + rr(rand, -size[0] / 2, size[0] / 2); rz = pos.z - size[2] / 2 + rr(rand, -0.2, 0.2); }
+          else if (edge === 1) { rx = pos.x + rr(rand, -size[0] / 2, size[0] / 2); rz = pos.z + size[2] / 2 + rr(rand, -0.2, 0.2); }
+          else if (edge === 2) { rx = pos.x - size[0] / 2 + rr(rand, -0.2, 0.2); rz = pos.z + rr(rand, -size[2] / 2, size[2] / 2); }
+          else { rx = pos.x + size[0] / 2 + rr(rand, -0.2, 0.2); rz = pos.z + rr(rand, -size[2] / 2, size[2] / 2); }
+          const rock = new THREE.Mesh(pebbleGeom(), wetMat);
+          const s = rr(rand, 0.5, 0.95);
+          rock.scale.set(s, s * rr(rand, 0.45, 0.65), s * rr(rand, 0.8, 1.15));
+          rock.position.set(rx, pos.y + rock.scale.y * 0.4, rz);
+          rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+          rock.castShadow = rock.receiveShadow = true;
+          group.add(rock);
+        }
+      }
+    }
+
     const goalPos = V3(stage.goal ? stage.goal.position : [cx, maxTopY, minZ]);
     // goal decor sits a touch above the surface its position describes is already on it:
     // keep the group origin at goal position (platform top).
@@ -1763,7 +2090,9 @@ export class WorldBuilder {
     {
       const sorted = [...treeInfos].sort((a, b) => a.z - b.z);
       let websMade = 0;
-      for (let i = 0; i + 2 < sorted.length && websMade < 4; i += 2) {
+      const webLimit = regionIndex === 2 ? Math.round(4 * 1.6) : 4; // Deep Forest: webs x1.6
+      const webStep = regionIndex === 2 ? 1 : 2;
+      for (let i = 0; i + 2 < sorted.length && websMade < webLimit; i += webStep) {
         const a = sorted[i];
         const b = sorted[i + 2];
         const dist = Math.hypot(b.x - a.x, b.z - a.z);
@@ -1920,6 +2249,42 @@ export class WorldBuilder {
       }
     }
 
+    // ------------------------------------------------------------ QP03 beetles (animated, at tree bases)
+    {
+      const bodyMat = stdMat(0x4a3520, { roughness: 0.65 });
+      const headMat = stdMat(0x33241a, { roughness: 0.7 });
+      for (let i = 0; i < 3; i++) {
+        let anchor;
+        if (treeInfos.length) {
+          const t = pick(rand, treeInfos);
+          anchor = new THREE.Vector3(t.x, groundY + 0.14, t.z);
+        } else {
+          anchor = new THREE.Vector3(cx, groundY + 0.14, cz);
+        }
+        const bGroup = new THREE.Group();
+        const body = new THREE.Mesh(beetleBodyGeom(), bodyMat);
+        body.rotation.x = Math.PI / 2; // capsule axis -> local Z (forward)
+        body.castShadow = true;
+        const head = new THREE.Mesh(beetleHeadGeom(), headMat);
+        head.position.set(0, 0.02, 0.24);
+        head.castShadow = true;
+        bGroup.add(body, head);
+        bGroup.position.copy(anchor);
+        bGroup.rotation.y = rand() * Math.PI * 2;
+        group.add(bGroup);
+        this._beetles.push({
+          group: bGroup,
+          anchor,
+          vel: new THREE.Vector3(rr(rand, -0.2, 0.2), 0, rr(rand, -0.2, 0.2)),
+          phase: rand() * Math.PI * 2,
+          radius: rr(rand, 1, 2.2),
+          speed: rr(rand, 0.25, 0.5),
+          target: anchor.clone(),
+          _scratch: new THREE.Vector3(),
+        });
+      }
+    }
+
     // ------------------------------------------------------------ light shafts
     {
       const count = 3 + Math.floor(rand() * 3); // 3..5
@@ -1980,6 +2345,7 @@ export class WorldBuilder {
     for (const c of this._mushroomCaps) unfreeze(c.mesh);
     for (const cp of this._checkpointsAnim) unfreeze(cp.entry && cp.entry.mesh);
     for (const bf of this._butterflies) unfreeze(bf.group);
+    for (const beetle of this._beetles) unfreeze(beetle.group);
     // Moving platforms must stay live: Game animates their group position
     // every fixed step, so their matrices cannot be frozen (QP03 Phase 0).
     platforms.forEach((p, i) => { if (p.moving) unfreeze(platformGroups[i]); });
@@ -2084,6 +2450,31 @@ export class WorldBuilder {
       const flap = 0.25 + Math.sin(t * 16 + bf.phase) * 0.8;
       bf.wingR.rotation.z = flap;
       bf.wingL.rotation.z = -flap;
+    }
+
+    // beetles: steer toward a point circling their tree-base anchor (max speed 0.35)
+    for (const beetle of this._beetles) {
+      beetle.target.set(
+        beetle.anchor.x + Math.cos(t * beetle.speed + beetle.phase) * beetle.radius,
+        beetle.anchor.y,
+        beetle.anchor.z + Math.sin(t * beetle.speed + beetle.phase) * beetle.radius,
+      );
+      const desired = beetle._scratch.copy(beetle.target).sub(beetle.group.position);
+      desired.y = 0;
+      const distT = desired.length();
+      if (distT > 1e-4) desired.multiplyScalar(0.35 / distT);
+      else desired.set(0, 0, 0);
+      beetle.vel.y = 0;
+      beetle.vel.lerp(desired, Math.min(1, step * 3));
+      if (beetle.vel.length() > 0.35) beetle.vel.setLength(0.35);
+      beetle.group.position.addScaledVector(beetle.vel, step);
+      beetle.group.position.y = beetle.anchor.y + Math.abs(Math.sin(t * 9 + beetle.phase)) * 0.015;
+      if (beetle.vel.lengthSq() > 0.0004) {
+        const targetYaw = Math.atan2(beetle.vel.x, beetle.vel.z);
+        let diff = targetYaw - beetle.group.rotation.y;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        beetle.group.rotation.y += diff * Math.min(1, step * 6);
+      }
     }
 
     // Distance LOD for giant trees (time-sliced: every ~0.3 s, with a

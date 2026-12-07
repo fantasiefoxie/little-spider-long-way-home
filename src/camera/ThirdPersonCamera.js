@@ -14,6 +14,7 @@ const _look = new THREE.Vector3();
 const _closest = new THREE.Vector3();
 const _delta = new THREE.Vector3();
 const _occDir = new THREE.Vector3();
+const _occLocal = new THREE.Vector3();
 const _fwdTmp = new THREE.Vector3();
 const _rightTmp = new THREE.Vector3();
 const _goal = new THREE.Vector3();
@@ -148,6 +149,41 @@ export class ThirdPersonCamera {
           const effDist = Math.max(2.2, hits[0].distance - 0.45);
           _desired.copy(this.smoothedTarget).addScaledVector(_occDir, effDist);
         }
+      }
+    }
+
+    // Volume push-out: never let the desired spot sit INSIDE an occluder
+    // (a raycast entry test alone leaves the camera enveloped when it spawns
+    // inside a canopy blob). Tested in each mesh's local space against its
+    // own bounding box (+0.35 margin), pushed out along the shallowest face.
+    if (occluders && occluders.length) {
+      for (const mesh of occluders) {
+        const geo = mesh.geometry;
+        if (!geo) continue;
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        const M = 0.35;
+        _occLocal.copy(_desired);
+        mesh.worldToLocal(_occLocal);
+        if (_occLocal.x < bb.min.x - M || _occLocal.x > bb.max.x + M ||
+            _occLocal.y < bb.min.y - M || _occLocal.y > bb.max.y + M ||
+            _occLocal.z < bb.min.z - M || _occLocal.z > bb.max.z + M) continue;
+        // Inside: exit through the nearest face (local axes, allocation-free).
+        let bestAxis = 'x', bestPen = Infinity, bestSign = 1;
+        const pxMin = _occLocal.x - (bb.min.x - M), pxMax = (bb.max.x + M) - _occLocal.x;
+        const pyMin = _occLocal.y - (bb.min.y - M), pyMax = (bb.max.y + M) - _occLocal.y;
+        const pzMin = _occLocal.z - (bb.min.z - M), pzMax = (bb.max.z + M) - _occLocal.z;
+        if (pxMin < bestPen) { bestPen = pxMin; bestAxis = 'x'; bestSign = -1; }
+        if (pxMax < bestPen) { bestPen = pxMax; bestAxis = 'x'; bestSign = 1; }
+        if (pyMin < bestPen) { bestPen = pyMin; bestAxis = 'y'; bestSign = -1; }
+        if (pyMax < bestPen) { bestPen = pyMax; bestAxis = 'y'; bestSign = 1; }
+        if (pzMin < bestPen) { bestPen = pzMin; bestAxis = 'z'; bestSign = -1; }
+        if (pzMax < bestPen) { bestPen = pzMax; bestAxis = 'z'; bestSign = 1; }
+        if (bestAxis === 'x') _occLocal.x = bestSign < 0 ? bb.min.x - M : bb.max.x + M;
+        else if (bestAxis === 'y') _occLocal.y = bestSign < 0 ? bb.min.y - M : bb.max.y + M;
+        else _occLocal.z = bestSign < 0 ? bb.min.z - M : bb.max.z + M;
+        mesh.localToWorld(_occLocal);
+        _desired.copy(_occLocal);
       }
     }
 

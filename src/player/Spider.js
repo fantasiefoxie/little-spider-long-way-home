@@ -13,6 +13,9 @@ import * as THREE from 'three';
  * Local space: +Z is the spider's facing direction (eyes), origin at feet.
  */
 
+const _lookTmp = new THREE.Vector3();
+const _lookHead = new THREE.Vector3();
+const _lookInv = new THREE.Quaternion();
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _dir = new THREE.Vector3();
@@ -67,6 +70,10 @@ export class Spider {
     this.blinking = 0;
     this.landTimer = 0;
     this.victory = false;
+    this.celebrateTimer = 0; // mini victory hop (checkpoints)
+    this._relax = 0; // deep-breath recovery after a swing
+    this._idleT = 0;
+    this._prevMode = 'idle';
     this.time = 0;
     this.squashVel = 0;
     this.squash = 0;
@@ -123,13 +130,18 @@ export class Spider {
     spinneret.position.set(0, 0.0, -0.92);
     this.body.add(spinneret);
 
-    // Head / thorax — front.
+    // Head / thorax — front, in its own group so gaze can move independently
+    // of the body (curiosity looks, reaction glances). Origin at head centre.
+    this.headGroup = new THREE.Group();
+    this.headGroup.position.set(0, 0, 0.26);
+    this.body.add(this.headGroup);
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 24, 18), headMat);
     head.scale.set(1.08, 0.85, 0.95);
-    head.position.set(0, 0, 0.26);
     head.castShadow = true;
-    this.body.add(head);
+    this.headGroup.add(head);
     this.head = head;
+    this.headYaw = 0;
+    this.headPitch = 0;
 
     // Eyes: two big + four small, glossy with highlights.
     const eyeWhite = new THREE.MeshStandardMaterial({ color: 0xfff6e8, roughness: 0.25 });
@@ -147,16 +159,16 @@ export class Spider {
       );
       glint.position.set(s * 0.015 + 0.025, 0.05, 0.105);
       eye.add(white, pupil, glint);
-      eye.position.set(s * 0.14, 0.07, 0.5);
+      eye.position.set(s * 0.14, 0.07, 0.24);
       eye.rotation.y = s * 0.35;
-      this.body.add(eye);
+      this.headGroup.add(eye);
       this.bigEyes.push(eye);
     }
     const smallEyeMat = new THREE.MeshStandardMaterial({ color: 0x1c0e06, roughness: 0.15 });
-    for (const [x, y, z, r] of [[-0.07, 0.17, 0.5, 0.038], [0.07, 0.17, 0.5, 0.038], [-0.2, 0.15, 0.46, 0.03], [0.2, 0.15, 0.46, 0.03]]) {
+    for (const [x, y, z, r] of [[-0.07, 0.17, 0.24, 0.038], [0.07, 0.17, 0.24, 0.038], [-0.2, 0.15, 0.2, 0.03], [0.2, 0.15, 0.2, 0.03]]) {
       const e = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), smallEyeMat);
       e.position.set(x, y, z);
-      this.body.add(e);
+      this.headGroup.add(e);
     }
 
     // Blush cheeks.
@@ -164,9 +176,9 @@ export class Spider {
     for (const s of [-1, 1]) {
       const b = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), blushMat);
       b.scale.set(1, 0.7, 0.35);
-      b.position.set(s * 0.23, -0.05, 0.44);
+      b.position.set(s * 0.23, -0.05, 0.18);
       b.rotation.y = s * 0.6;
-      this.body.add(b);
+      this.headGroup.add(b);
     }
 
     // Tiny smile.
@@ -174,17 +186,20 @@ export class Spider {
       new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI * 0.9),
       new THREE.MeshStandardMaterial({ color: 0x3a1e0e, roughness: 0.8 }),
     );
-    smile.position.set(0, -0.09, 0.545);
+    smile.position.set(0, -0.09, 0.285);
     smile.rotation.z = Math.PI + (Math.PI - Math.PI * 0.9) / 2;
-    this.body.add(smile);
+    this.headGroup.add(smile);
 
-    // Pedipalps (little front feelers).
+    // Pedipalps (little front feelers) — refs kept for sniff/wiggle animation.
+    this.pedipalps = [];
     for (const s of [-1, 1]) {
       const p = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 8), headMat);
-      p.position.set(s * 0.1, -0.18, 0.48);
+      p.position.set(s * 0.1, -0.18, 0.22);
       p.rotation.x = Math.PI * 0.85;
       p.rotation.z = s * 0.3;
-      this.body.add(p);
+      p.userData.side = s;
+      this.headGroup.add(p);
+      this.pedipalps.push(p);
     }
 
     // A tiny leaf sprout kept from the garden — her lucky charm.
@@ -200,9 +215,9 @@ export class Spider {
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.12, 6), leafMat);
     stem.position.y = -0.02;
     sprout.add(stem);
-    sprout.position.set(0.08, 0.27, 0.18);
+    sprout.position.set(0.08, 0.27, -0.08);
     sprout.rotation.z = -0.25;
-    this.body.add(sprout);
+    this.headGroup.add(sprout);
     this.sprout = sprout;
   }
 
@@ -220,6 +235,9 @@ export class Spider {
   }
 
   setVictory(on) { this.victory = on; }
+
+  /** Little celebration (checkpoint reached): a happy hop + leg wave. */
+  setCelebrate() { this.celebrateTimer = 0.9; }
 
   /**
    * @param {object} state { mode, speed, velocity(Vector3), grounded, tension }
@@ -250,15 +268,16 @@ export class Spider {
       if (state.velocity) pitch += THREE.MathUtils.clamp(state.velocity.y * 0.012, -0.3, 0.45);
       roll = Math.sin(t * 2.2) * 0.05;
     } else if (mode === 'fall') {
-      pitch = 0.35;
+      pitch = state.landingSoon ? 0.45 : 0.35; // brace just before touchdown
       bob = Math.sin(t * 7) * 0.012;
     } else if (mode === 'jump') {
       pitch = -0.18;
     } else if (mode === 'climb') {
       pitch = 0.5;
-    } else if (mode === 'victory') {
-      bob = Math.abs(Math.sin(t * 6)) * 0.16;
-      pitch = Math.sin(t * 6) * 0.15;
+    } else if (mode === 'victory' || this.celebrateTimer > 0) {
+      const amp = mode === 'victory' ? 1 : 0.55;
+      bob = Math.abs(Math.sin(t * 6)) * 0.16 * amp;
+      pitch = Math.sin(t * 6) * 0.15 * amp;
     }
     this.body.position.y = 0.52 + bob;
     this.body.rotation.x = THREE.MathUtils.lerp(this.body.rotation.x, pitch, 1 - Math.exp(-10 * dt));
@@ -275,8 +294,12 @@ export class Spider {
       this.body.scale.y *= 1.06; // stretch while plummeting
     }
 
-    // Abdomen breathing.
-    const breathe = 1 + Math.sin(t * (moving ? 3.2 : 1.8)) * 0.025;
+    // Abdomen breathing (deepens briefly after a swing — she is catching her breath).
+    if (this._prevMode === 'swing' && mode === 'land') this._relax = 1;
+    this._relax = Math.max(0, (this._relax || 0) - dt * 0.45);
+    this.celebrateTimer = Math.max(0, this.celebrateTimer - dt);
+    this._prevMode = mode;
+    const breathe = 1 + Math.sin(t * (moving ? 3.2 : 1.8)) * (0.025 + this._relax * 0.035);
     this.abdomen.scale.set(0.95 * breathe, 0.82 * breathe, 1.2);
 
     // Blinking.
@@ -288,6 +311,38 @@ export class Spider {
 
     // Sprout wobble with motion.
     this.sprout.rotation.z = -0.25 + Math.sin(t * 3.1) * (0.06 + speed * 0.012);
+
+    // --- personality: gaze, pedipalps, idle curiosity ---
+    this._idleT = mode === 'idle' ? this._idleT + dt : 0;
+    let desiredYaw = 0;
+    let desiredPitch = 0.05;
+    if (state.lookTarget) {
+      // Turn the head toward the interesting thing (dew, goal flower…).
+      this.headGroup.getWorldPosition(_lookHead);
+      _lookTmp.copy(state.lookTarget).sub(_lookHead);
+      _lookInv.copy(this.group.quaternion).invert();
+      _lookTmp.applyQuaternion(_lookInv);
+      desiredYaw = THREE.MathUtils.clamp(Math.atan2(_lookTmp.x, _lookTmp.z), -0.75, 0.75);
+      desiredPitch = THREE.MathUtils.clamp(Math.atan2(-_lookTmp.y, Math.hypot(_lookTmp.x, _lookTmp.z)), -0.4, 0.6);
+    } else if (mode === 'idle') {
+      const wander = this._idleT > 3 ? 1 : 0.3;
+      desiredYaw = Math.sin(t * 0.35) * 0.3 * wander;
+      desiredPitch = 0.08 + Math.sin(t * 0.23) * 0.06
+        + (this._idleT > 6 ? Math.max(0, Math.sin(t * 0.5)) * 0.22 : 0); // occasional downward glance
+    } else if (mode === 'swing') {
+      desiredPitch = -0.32; // she watches the web above
+    }
+    this.headYaw = THREE.MathUtils.damp(this.headYaw, desiredYaw, 6, dt);
+    this.headPitch = THREE.MathUtils.damp(this.headPitch, desiredPitch, 6, dt);
+    this.headGroup.rotation.set(this.headPitch, this.headYaw, this.headYaw * -0.18);
+
+    // Pedipalps sniff the air when idle, wiggle with excitement at targets.
+    const sniff = mode === 'idle' ? Math.sin(t * 7) * 0.14 : Math.sin(t * 3.2) * 0.05;
+    for (const p of this.pedipalps) {
+      const s = p.userData.side;
+      p.rotation.x = Math.PI * 0.85 + sniff;
+      p.rotation.z = s * (0.3 + Math.sin(t * 5 + s * 1.7) * (mode === 'idle' ? 0.09 : 0.03));
+    }
 
     // --- legs ---
     for (let li = 0; li < this.legs.length; li++) {
@@ -317,8 +372,9 @@ export class Spider {
         f.x = leg.side * 0.58;
         f.y = -0.28;
         f.z += (leg.index - 1.5) * 0.03;
-      } else if (mode === 'victory') {
-        f.y = 0.12 + Math.abs(Math.sin(t * 6 + leg.index)) * 0.22;
+      } else if (mode === 'victory' || this.celebrateTimer > 0) {
+        const amp = mode === 'victory' ? 1 : 0.6;
+        f.y = 0.12 + Math.abs(Math.sin(t * 6 + leg.index)) * 0.22 * amp;
         f.x = leg.side * 0.7;
       } else if (mode === 'land') {
         f.x = leg.side * 0.92;
