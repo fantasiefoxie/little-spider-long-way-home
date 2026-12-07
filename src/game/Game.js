@@ -662,6 +662,12 @@ export class Game {
       if (stageId === 51 && this.npcManager.setFollow && this.save.story.seenCutscenes.includes('luma_intro')) {
         this.npcManager.setFollow('luma', () => this.controller.position, { x: 1.8, y: 1.6, z: 1.8 });
       }
+      // Stage-90 revisit: if the reconciliation was already witnessed, the
+      // cutscene won't replay to start Vesper's lead — restore it here,
+      // mirroring Luma's stage-51 revisit branch above.
+      if (stageId === 90 && this.npcManager.setFollow && this.save.story.seenCutscenes.includes('reconciliation')) {
+        this.npcManager.setFollow('vesper', () => this._vesperLeadTarget(), { x: 0, y: 0, z: 0 });
+      }
       if (stageId === 55 && this.npcManager.gotoPoint) {
         const plat = this.runtime.stage.platforms[3] || this.runtime.stage.platforms[0];
         if (plat) {
@@ -1213,6 +1219,16 @@ export class Game {
     });
   }
 
+  /** Stage-90 lead point: 6u ahead of the spider's facing, 3.2u up. */
+  _vesperLeadTarget() {
+    const yaw = this.controller.facingYaw;
+    return _leadPos.set(
+      this.controller.position.x + Math.sin(yaw) * 6,
+      this.controller.position.y + 3.2,
+      this.controller.position.z + Math.cos(yaw) * 6,
+    );
+  }
+
   _onCutsceneDone(id) {
     this.director.markCutsceneDone(id);
     this.dialogueUI.hide();
@@ -1235,14 +1251,7 @@ export class Game {
     }
     // Stage-90 cooperative beat: Vesper takes point through her former territory.
     if (id === 'reconciliation' && this.npcManager.setFollow) {
-      this.npcManager.setFollow('vesper', () => {
-        const yaw = this.controller.facingYaw;
-        return _leadPos.set(
-          this.controller.position.x + Math.sin(yaw) * 6,
-          this.controller.position.y + 3.2,
-          this.controller.position.z + Math.cos(yaw) * 6,
-        );
-      }, { x: 0, y: 0, z: 0 });
+      this.npcManager.setFollow('vesper', () => this._vesperLeadTarget(), { x: 0, y: 0, z: 0 });
     }
     this.fadeEl.style.opacity = '1';
     setTimeout(() => { this.fadeEl.style.opacity = '0'; }, 120);

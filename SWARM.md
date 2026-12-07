@@ -198,6 +198,14 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Full live load matrix**: all 100 stages loaded via `startStage` in-browser — all reached `playing`, zero exceptions/console errors; enemy + NPC counts match authored placements everywhere (incl. NP03 additions 30/40/89, dual scouts 21/75/80).
 - **Tests**: 66/66 (+2 sign invariants). Build passes. Report: `docs/quality-pass-05-report.md`. Stages loaded/counted live, not hand-traversed (QP04 validator still owns reachability).
 
+## Quality Pass 06 (branch `quality-pass-06`, base `43fbd22`)
+
+- **Traversal bot** (real keys/Space events/attachWeb physics): stages 1/10/20/30/40/50/51/60/100 completed end-to-end across all 10 regions (100 → finale → complete); 70/80/90 traversed to final platform (goal ≤2.1u, bot settle limit). Zero exceptions/console errors.
+- **Transitions**: 9→10, 29→30, 49→50, 79→80, 99→100 via goal + real Next Stage button click. **Checkpoint/death**: checkpoint touch → kill-plane respawn (0.1u) → stage restart resumes at checkpoint; water hazard respawn (50).
+- **Edge cases**: swing attach/release/mid-air reattach; bounce pad vy +12.8 (20); moving-platform ride grounded 14/14 (50); collision drops grounded within 0.4u of tops (10); scout contact grace fires (21).
+- **DEFECT FIXED**: Vesper stage-90 lead follow missing on revisit (only set in `_onCutsceneDone`); added shared `_vesperLeadTarget()` + stage-load revisit branch mirroring Luma-51. Live: 0.1u → 6.6u displacement. Luma follow displaced 32.4u during traversal hops.
+- **Protocol doc**: `docs/quality-pass-06-playthrough-protocol.md` (human run still pending). Report: `docs/quality-pass-06-report.md`. Tests 66/66, build passes.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
