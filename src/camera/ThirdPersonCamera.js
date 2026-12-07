@@ -36,7 +36,10 @@ export class ThirdPersonCamera {
     this._shakeT = 0;
 
     document.addEventListener('mousemove', (e) => {
-      if (document.pointerLockElement !== canvas) return;
+      const locked = document.pointerLockElement === canvas;
+      // Pointer-lock look, plus a drag-look fallback when lock is unavailable
+      // (denied/suspended): hold any mouse button and move to look around.
+      if (!locked && !(e.buttons & 1)) return;
       this.yaw -= e.movementX * 0.0021 * this.sensitivity;
       this.pitch += e.movementY * 0.0017 * this.sensitivity;
       this.pitch = THREE.MathUtils.clamp(this.pitch, -0.35, 1.15);
@@ -51,6 +54,7 @@ export class ThirdPersonCamera {
 
   /** Raise shake trauma (0..1). Heavy landings/hazards call this. */
   addTrauma(amount) {
+    if (this.reducedMotion) return; // accessibility: shake fully off
     this.trauma = THREE.MathUtils.clamp(this.trauma + amount, 0, 1);
   }
 
@@ -226,8 +230,9 @@ export class ThirdPersonCamera {
       this.camera.rotateZ(s * 0.045 * this._noise(this._shakeT, 3));
     }
 
-    // Speed FOV kick (frame-rate independent damp).
-    const targetFov = 62 + THREE.MathUtils.clamp((speed - 10) * 0.7, 0, 9);
+    // Speed FOV kick (frame-rate independent damp); gentler with reduced motion.
+    const fovKick = THREE.MathUtils.clamp((speed - 10) * 0.7, 0, 9) * (this.reducedMotion ? 0.3 : 1);
+    const targetFov = 62 + fovKick;
     if (Math.abs(targetFov - this.fov) > 0.05) {
       this.fov = THREE.MathUtils.damp(this.fov, targetFov, 4, dt);
       this.camera.fov = this.fov;

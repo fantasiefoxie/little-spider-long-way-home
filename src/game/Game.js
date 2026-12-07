@@ -6,7 +6,7 @@ import { WorldBuilder } from '../world/WorldBuilder.js';
 import { LevelManager } from '../levels/LevelManager.js';
 import { AudioManager } from '../audio/AudioManager.js';
 import { UI } from '../ui/UI.js';
-import { loadSave, writeSave, recordComplete, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
+import { loadSave, writeSave, recordComplete, recordCheckpoint, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
 import { findBestAnchor } from '../physics/SwingPhysics.js';
 import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
 import { shiftShape } from '../physics/PlatformShapes.js';
@@ -54,7 +54,11 @@ export class Game {
     this._hitStop = 0;
     this._grace = 0; // post-respawn i-frames
     this.renderPos = new THREE.Vector3();
-    this.frameStats = { input: 0, physics: 0, update: 0, render: 0, total: 0 };
+    this.frameStats = { input: 0, physics: 0, update: 0, render: 0, total: 0, median: 0, p95: 0 };
+    this._frameRing = new Float32Array(240);
+    this._frameRingIdx = 0;
+    this._frameRingCount = 0;
+    this._frameStatsCalls = 0;
 
     this._initRenderer();
     this._initScene();
@@ -92,6 +96,20 @@ export class Game {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
+    // WebGL context loss: controlled message + reload on restore (save is intact).
+    const canvasEl = this.renderer.domElement;
+    this._ctxLostEl = document.createElement('div');
+    this._ctxLostEl.style.cssText = 'position:fixed;inset:0;display:none;place-items:center;background:rgba(16,26,16,.88);color:#ffe9c4;z-index:90;font-family:Georgia,serif;text-align:center;padding:24px';
+    this._ctxLostEl.innerHTML = '<div><div style="font-size:28px;margin-bottom:10px">🕷️ The forest flickered…</div><div>Your graphics context was lost (driver reset or tab pressure).<br>Your progress is saved — restoring shortly.</div></div>';
+    document.body.appendChild(this._ctxLostEl);
+    canvasEl.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this._ctxLostEl.style.display = 'grid';
+    });
+    canvasEl.addEventListener('webglcontextrestored', () => {
+      this._ctxLostEl.style.display = 'none';
+      location.reload();
+    });
     this._applyQuality(this.save.quality || 'high');
     window.addEventListener('resize', () => this._resize());
   }
@@ -114,6 +132,9 @@ export class Game {
 
   _resize() {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    // Re-apply pixel ratio: DPR can change when moving across monitors.
+    const cap = { high: 2, medium: 1.5, low: 1 }[this.save.quality] || 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this._updateParticleScale();
@@ -245,10 +266,25 @@ export class Game {
         else if (this.state === 'title') this.ui.showTitle(this.save);
       },
       onSetMuted: (m) => { this.save.muted = m; writeSave(this.save); this.audio.init(); this.audio.setMuted(m); this.ui.setMuted(m); },
+      onSetReducedMotion: (v) => {
+        this.save.reducedMotion = v;
+        writeSave(this.save);
+        this._applyReducedMotion();
+        this.ui.setReducedMotion?.(v);
+      },
       onSetQuality: (q) => { this._applyQuality(q); writeSave(this.save); },
       onSetSensitivity: (v) => { this.save.sensitivity = v; this.camCtrl.setSensitivity(v); writeSave(this.save); },
     });
     this.ui.setMuted(!!this.save.muted);
+    this._applyReducedMotion();
+    this.ui.setReducedMotion?.(!!this.save.reducedMotion);
+  }
+
+  /** Accessibility: reduced motion (shake off, gentler FOV, no streaks/pulses/hit-stop). */
+  _applyReducedMotion() {
+    const on = !!this.save.reducedMotion;
+    this.camCtrl.reducedMotion = on;
+    document.getElementById('ui-root')?.classList.toggle('reduced-motion', on);
   }
 
   _initInput() {
@@ -303,6 +339,12 @@ export class Game {
       else this.camCtrl.zoomBy(dir * 1.2);
     }, { passive: true });
 
+    // Window focus loss (alt-tab etc.) also pauses — pointer-lock exit alone
+    // misses cases where lock was never engaged (drag-look fallback).
+    window.addEventListener('blur', () => {
+      if (this.state === 'playing') this.pauseGame();
+    });
+
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'playing') {
         this._suppressLockPause = true;
@@ -336,7 +378,11 @@ export class Game {
         this.resume();
       }
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      // Prevent Space from re-activating a focused UI button mid-game.
+      if (e.code === 'Space' && this.state === 'playing') e.preventDefault();
+    });
   }
 
   _requestLock() {
@@ -502,6 +548,17 @@ export class Game {
     this.spider.group.position.copy(this.runtime.startPosition);
     this.renderPos.copy(this.runtime.startPosition);
     this.camCtrl.reset(this.runtime.startPosition, this.runtime.startYaw + Math.PI);
+    // Refresh-resume: if a mid-stage checkpoint was reached earlier, spawn
+    // there instead of the stage start (respawn point follows).
+    const savedCp = this.save.checkpoints?.[stageId];
+    if (savedCp !== undefined && this.runtime.checkpoints?.[savedCp]) {
+      const cpPos = this.runtime.checkpoints[savedCp].position;
+      this.respawnPoint.copy(cpPos);
+      this.controller.reset(cpPos, this.runtime.startYaw);
+      this.spider.group.position.copy(cpPos);
+      this.renderPos.copy(cpPos);
+      this.camCtrl.reset(cpPos, this.runtime.startYaw + Math.PI);
+    }
     this._updateSun(true);
     // Precompile shaders for the new stage under the fade cover (no mid-game hitches),
     // refresh render lists, and raise texture anisotropy to the device cap (once per texture).
@@ -864,7 +921,7 @@ export class Game {
     this.anchorHint.visible = true;
     this.anchorHint.position.copy(target);
     this.anchorHint.lookAt(this.camera.position);
-    const pulse = 1 + Math.sin(this._elapsed * 6) * 0.14;
+    const pulse = this.save.reducedMotion ? 1 : 1 + Math.sin(this._elapsed * 6) * 0.14;
     this.anchorHint.scale.setScalar((engaged ? 0.75 : 1) * pulse);
     this.anchorHintMat.color.setHex(engaged ? 0xfff6e0 : 0xffd76a);
     this.anchorHintMat.opacity = engaged ? 0.4 : 0.6;
@@ -934,10 +991,12 @@ export class Game {
     }
 
     // Mid-stage checkpoints (walk-over activation).
-    for (const cp of rt.checkpoints) {
+    for (let ci = 0; ci < rt.checkpoints.length; ci++) {
+      const cp = rt.checkpoints[ci];
       if (!cp.activated && center.distanceTo(cp.position.clone().add(_halfUp)) < 2.1) {
         cp.activated = true;
         this.respawnPoint.copy(cp.position);
+        recordCheckpoint(this.save, this.stageId, ci); // survives refresh mid-stage
         this.spider.setCelebrate();
         if (!this._seenHints.has('checkpoint')) {
           this._seenHints.add('checkpoint');
@@ -1143,7 +1202,7 @@ export class Game {
 
     // Hit-stop: brief slow-motion on heavy impacts (input still buffered).
     let timeScale = 1;
-    if (this._hitStop > 0) { this._hitStop -= dt; timeScale = 0.08; }
+    if (this._hitStop > 0 && !this.save.reducedMotion) { this._hitStop -= dt; timeScale = 0.08; }
     this._accumulator = Math.min(this._accumulator + dt * timeScale, 0.25);
     const FIXED = 1 / 60;
     const physWorld = { colliders: rt.colliders, colliderQuery: this._colliderQuery, hazards: rt.hazards, wind: rt.wind };
@@ -1233,8 +1292,8 @@ export class Game {
       const g = groundHeightAt(this.renderPos.x, this.renderPos.z, rt.colliders);
       landingSoon = g !== null && g < this.renderPos.y + 0.2 && g > this.renderPos.y - 2.4;
     }
-    // Speed streaks at big momentum.
-    if (hSpeed > 15 && Math.floor(this._elapsed * 60) % 2 === 0) {
+    // Speed streaks at big momentum (off with reduced motion).
+    if (!this.save.reducedMotion && hSpeed > 15 && Math.floor(this._elapsed * 60) % 2 === 0) {
       this.burst(this.renderPos, 0xffffff, 1, 0.7, 0.5);
     }
     this.spider.update(dt * timeScale, {
@@ -1303,11 +1362,20 @@ export class Game {
     s.update += (updMs - s.update) * k;
     s.render += (renderMs - s.render) * k;
     s.total = s.input + s.physics + s.update + s.render;
+    // Ring buffer of total frame times → median/p95 every 30 frames.
+    this._frameRing[this._frameRingIdx] = s.total;
+    this._frameRingIdx = (this._frameRingIdx + 1) % this._frameRing.length;
+    this._frameRingCount = Math.min(this._frameRingCount + 1, this._frameRing.length);
+    if (++this._frameStatsCalls % 30 === 0 && this._frameRingCount > 10) {
+      const sorted = Array.from(this._frameRing.slice(0, this._frameRingCount)).sort((a, b) => a - b);
+      s.median = sorted[Math.floor(sorted.length * 0.5)];
+      s.p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    }
     if (this._debugEl && this._elapsed - (this._lastDebug || 0) > 0.5) {
       this._lastDebug = this._elapsed;
       const f = (n) => n.toFixed(2);
       this._debugEl.textContent =
-        `frame ${f(s.total)}ms / 16.67ms (60fps)\ninput ${f(s.input)} · physics ${f(s.physics)}\nupdate ${f(s.update)} · render ${f(s.render)}`;
+        `frame ${f(s.total)}ms / 16.67ms (60fps) median ${f(s.median)} p95 ${f(s.p95)}\ninput ${f(s.input)} · physics ${f(s.physics)}\nupdate ${f(s.update)} · render ${f(s.render)}`;
     }
   }
 }
