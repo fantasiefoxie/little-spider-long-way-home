@@ -152,6 +152,13 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **QP03 verifier round 6: PASS** (after one repair round: gaze self-subtraction bug, aim-hint-at-spawn, release-hint queue, stage-50 final-gap water — all fixed and independently reproduced live/node; 31/31 tests).
 - **QP04 (branch `quality-pass-04`, base `29273dd`)**: Phase 0 rotated-ellipsoid AABB extents + bisection closest-point (radial-map was wrong at extremities) and bounce-pad seating fix (12 pads sunk in logs) — `db11fc1`. Deterministic traversal validator: **0 unreachable transitions / 798**, checkpoint spacing ≤6, difficulty means monotonic 1.4→9.6. Save sanitization + checkpoint persistence/resume + blocked/corrupt storage handling; blur-pause, drag-look fallback, DPR-on-resize, WebGL context-loss overlay+reload; reduced-motion setting (shake/hit-stop/streaks/pulses gated) + focus-visible/blur-after-click/ARIA contrast UI pass; frame-time ring buffer (median/p95). **Verifier round 7: PASS** (40/40 tests; live matrix 24 stages; corrupt/blocked/context-loss/resume all reproduced). Docs: `docs/quality-pass-04-report.md`, `docs/quality-pass-04-playtest-matrix.md`.
 
+## Narrative Pass 01 (branch `narrative-pass-01`, base `91e26f0`)
+
+- **Architecture**: `src/narrative/` (StoryData/NarrativeState/DialogueRunner/CutsceneDirector/NarrativeDirector), `src/actors/` (ActorFactory/NPCManager/EnemyManager), `src/ui/DialogueUI.js`; Game states `dialogue`/`cutscene` with generalized pause (pre-pause state restored); story persists sanitized in `save.story`.
+- **Content**: opening storm cutscene, Moss (11 intro dialogue w/ choices, 17 signpost, 35 rescue+glide, 44, 65, 90, 100 cameo), Luma (51 intro, 55 hidden-anchor reveal, 65, 75 guide, 85, 90, 95, 100), Vesper arc (45 nest, 75 confrontation, 90 reconciliation, 100 cameo), scout/bramble enemy FSMs (telegraph→attack→recover, knockback+i-frames, no health system), 17 dialogue trees + 9 cutscenes data-driven.
+- **Spider expression**: gaze tracking, idle curiosity, pedipalp sniffing, landing anticipation, checkpoint celebrate, post-swing relax breathing.
+- **Verifier round 8: PASS** — fresh-save slice (opening→Moss→scout hit→rescue) and all chapter beats reproduced live; one repair round (gaze aliasing bug, spawn-hint timing, hint queue, stage-50 water) closed with regression tests. Suite 44/44.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
