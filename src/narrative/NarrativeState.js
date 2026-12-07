@@ -1,4 +1,4 @@
-import { CUTSCENE_IDS, DIALOGUE_IDS } from './StoryData.js';
+import { CUTSCENE_IDS, DIALOGUE_IDS, QUESTS, MEMORY_IDS } from './StoryData.js';
 
 /**
  * Narrative save state — pure logic, no DOM/physics.
@@ -27,7 +27,53 @@ export function defaultStory() {
     flags: {},
     choices: {},
     chapter: 1,
+    quests: {
+      mossMap: { fragments: [] },
+      lumaLights: { lit: [] },
+      vesperRoute: { connected: [] },
+    },
+    memories: [],
   };
+}
+
+const QUEST_FIELDS = { mossMap: 'fragments', lumaLights: 'lit', vesperRoute: 'connected' };
+
+export function sanitizeQuests(raw) {
+  const out = defaultStory().quests;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [questId, field] of Object.entries(QUEST_FIELDS)) {
+    const valid = new Set((QUESTS[questId]?.objectives || []).map((o) => o.id));
+    const list = raw[questId]?.[field];
+    if (Array.isArray(list)) {
+      out[questId][field] = [...new Set(list.filter((v) => typeof v === 'string' && valid.has(v)))];
+    }
+  }
+  return out;
+}
+
+/** Idempotent objective recording. Returns true when newly recorded. */
+export function recordObjective(story, questId, objectiveId) {
+  const field = QUEST_FIELDS[questId];
+  if (!field || !story.quests?.[questId]) return false;
+  const list = story.quests[questId][field];
+  if (list.includes(objectiveId)) return false;
+  list.push(objectiveId);
+  return true;
+}
+
+export function questProgress(story, questId) {
+  const field = QUEST_FIELDS[questId];
+  const total = QUESTS[questId]?.objectives.length || 0;
+  const done = field ? (story.quests?.[questId]?.[field].length || 0) : 0;
+  return { done, total, complete: total > 0 && done >= total };
+}
+
+export function unlockMemory(story, memoryId) {
+  if (!story.memories.includes(memoryId)) {
+    story.memories.push(memoryId);
+    return true;
+  }
+  return false;
 }
 
 const validId = (v, set) => typeof v === 'string' && set.has(v);
@@ -62,6 +108,10 @@ export function sanitizeStory(raw) {
   }
   const ch = Number(raw.chapter);
   story.chapter = Number.isInteger(ch) ? Math.min(10, Math.max(1, ch)) : 1;
+  story.quests = sanitizeQuests(raw.quests);
+  if (Array.isArray(raw.memories)) {
+    story.memories = [...new Set(raw.memories.filter((v) => typeof v === 'string' && MEMORY_IDS.has(v)))].slice(0, 32);
+  }
   return story;
 }
 

@@ -15,6 +15,9 @@ import { DIALOGUES, CUTSCENES, CHARACTERS } from '../narrative/StoryData.js';
 import { DialogueUI } from '../ui/DialogueUI.js';
 import { NPCManager } from '../actors/NPCManager.js';
 import { EnemyManager } from '../actors/EnemyManager.js';
+import { QuestManager } from '../narrative/QuestManager.js';
+import { questProgress, unlockMemory } from '../narrative/NarrativeState.js';
+import { MEMORIES, QUESTS } from '../narrative/StoryData.js';
 import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
 import { shiftShape } from '../physics/PlatformShapes.js';
 import { getStageData } from '../levels/LevelData.js';
@@ -280,8 +283,17 @@ export class Game {
       onDone: (id) => this._onCutsceneDone(id),
     });
 
-    this.director = new NarrativeDirector(this.save.story, {
+    this.questManager = new QuestManager(this.scene, this.save.story, {
+      onObjective: (questId, objId, pos, type) => this._onQuestObjective(questId, objId, pos, type),
+      onReveal: (questId, objId, pos) => {
+        this.burst(pos, 0xffc46b, 10, 1.5, 1.5);
+        this.audio.sfx('collect', this._panFor(pos));
+      },
       onSave: () => writeSave(this.save),
+    });
+
+    this.director = new NarrativeDirector(this.save.story, {
+      onSave: () => { writeSave(this.save); this._checkMemories(); },
       onDialogue: (treeId, opts) => this._openDialogue(treeId, opts),
       onDiscoverHiddenAnchor: (pos) => {
         this.runtime.anchorPoints.push(pos.clone());
@@ -310,6 +322,16 @@ export class Game {
       onNextStage: () => { on()(); this.startStage(Math.min(TOTAL_STAGES, this.stageId + 1)); },
       onReplayStage: () => { on()(); this._reloadStage(); },
       onOpenLevels: () => { on()(); this.ui.showLevelSelect(this.save); },
+      onOpenMemories: () => {
+        on()();
+        this._memoriesReturn = this.state === 'paused' ? 'pause' : 'title';
+        this.ui.showMemories?.(this._memoryEntries());
+      },
+      onCloseMemories: () => {
+        this.ui.hideMemories?.();
+        if (this._memoriesReturn === 'pause') this.ui.showPause(this.save);
+        else this.ui.showTitle(this.save);
+      },
       onBackFromLevels: () => {
         on()(); this.ui.hideLevelSelect();
         if (this.state === 'paused') this.ui.showPause();
@@ -634,6 +656,17 @@ export class Game {
       this.enemyManager.dispose();
       this.npcManager.spawnForStage(stageId, this.runtime, placements);
       this.enemyManager.spawnForStage(stageId, this.runtime, placements);
+      this.questManager.spawnForStage(stageId, this.runtime);
+      // Authored companion segments for this stage.
+      if (stageId === 51 && this.npcManager.setFollow) {
+        this.npcManager.setFollow('luma', () => this.controller.position, { x: 1.8, y: 1.6, z: 1.8 });
+      }
+      if (stageId === 55 && this.npcManager.gotoPoint) {
+        const plat = this.runtime.stage.platforms[3] || this.runtime.stage.platforms[0];
+        if (plat) {
+          this.npcManager.gotoPoint('luma', new THREE.Vector3(plat.position[0], plat.position[1] + plat.size[1] / 2 + 9, plat.position[2] - 6), 2.2);
+        }
+      }
       // Stage-entry story event (fires shortly after spawn settles).
       const ev = this.director.onStageEnter(stageId);
       this._pendingStory = ev && !opts.backdrop ? { ...ev, t: 0 } : null;
@@ -822,6 +855,14 @@ export class Game {
     this.audio.setSwing(0);
     this.ui.promptInteraction(null);
     this._finaleLineIdx = 0;
+    // Finale lines adapt to completed companion quests (texture, not outcome).
+    const lines = [[1.2, 'luma', 'Oh! Look at her. She waited all this time…']];
+    if (this.director.flag('lumaLightsComplete')) lines.push([1.9, 'luma', 'Every light we woke is still awake. I checked. Twice.']);
+    lines.push([2.7, 'moss', 'Told you the paths come back. Mostly.']);
+    if (this.director.flag('mossMapComplete')) lines.push([3.4, 'moss', '(he unrolls the repaired map with great ceremony)']);
+    if (this.director.flag('vesperRouteComplete')) lines.push([4.1, 'vesper', 'The nursery line holds. All the way home.']);
+    else lines.push([4.2, 'vesper', '…So this is what you were hurrying to. Go on, then. Home.']);
+    this._finaleLines = lines;
     this.ui.toast('Almost home…', 'Someone is waiting on the porch.');
   }
 
@@ -848,6 +889,7 @@ export class Game {
 
   _finishFinale() {
     this.dialogueUI.hide();
+    this.director.applyFlag('homecomingDone', true);
     this.audio.setFinale(false);
     const arm = this.runtime.human?.armR;
     if (arm) arm.rotation.z = 0;
@@ -917,6 +959,47 @@ export class Game {
       if (this._webRaycaster.intersectObjects(rt.occluders, false).length) return true;
     }
     return false;
+  }
+
+  _memoryEntries() {
+    return MEMORIES.map((m) => ({ ...m, unlocked: this.save.story.memories.includes(m.id) }));
+  }
+
+  /** Unlock any newly-earned Forest Memories (idempotent, persisted). */
+  _checkMemories() {
+    const story = this.save.story;
+    let changed = false;
+    for (const m of MEMORIES) {
+      if (story.memories.includes(m.id)) continue;
+      const hit =
+        (m.flag && this.director.flag(m.flag)) ||
+        (m.cutscene && story.seenCutscenes.includes(m.cutscene)) ||
+        (m.dialogue && story.completedDialogues.includes(m.dialogue));
+      if (hit && unlockMemory(story, m.id)) {
+        changed = true;
+        this.ui.toast(`📖 Memory remembered — ${m.title}`, '');
+        this.audio.sfx('collect');
+      }
+    }
+    if (changed) writeSave(this.save);
+  }
+
+  _onQuestObjective(questId, objId, pos, type) {
+    const colors = { fragment: 0xffd76a, light: 0xffc46b, silk: 0xfff6dd };
+    this.burst(pos, colors[type] || 0xffffff, 20, 3.2, 3);
+    this.audio.sfx('collect', this._panFor(pos));
+    const { done, total, complete } = questProgress(this.save.story, questId);
+    const giverName = { mossMap: 'Moss', lumaLights: 'Luma', vesperRoute: 'Vesper' }[questId] || 'your friend';
+    if (complete) {
+      this.ui.toast('✦ Quest complete!', `Return to ${giverName} when the way is kind.`);
+    } else if (type === 'fragment') {
+      this.ui.toast(`Map fragment recovered (${done}/${total})`, 'Moss will be pleased. Probably. He hides it well.');
+    } else if (type === 'light') {
+      this.ui.toast(`Light kindled (${done}/${total})`, 'Luma would be bouncing. Well — glowing.');
+    } else {
+      this.ui.toast(`Silk reconnected (${done}/${total})`, 'The route remembers being a route.');
+    }
+    void objId;
   }
 
   /** Show a contextual onboarding hint once (persisted), rate-limited by toasts. */
@@ -1141,6 +1224,17 @@ export class Game {
     this.camCtrl.reset(this.controller.position, this.runtime.startYaw + Math.PI);
     this.camCtrl.frozen = false;
     this.state = 'playing';
+    // Stage-90 cooperative beat: Vesper takes point through her former territory.
+    if (id === 'reconciliation' && this.npcManager.setFollow) {
+      this.npcManager.setFollow('vesper', () => {
+        const yaw = this.controller.facingYaw;
+        return _leadPos.set(
+          this.controller.position.x + Math.sin(yaw) * 6,
+          this.controller.position.y + 3.2,
+          this.controller.position.z + Math.cos(yaw) * 6,
+        );
+      }, { x: 0, y: 0, z: 0 });
+    }
     this.fadeEl.style.opacity = '1';
     setTimeout(() => { this.fadeEl.style.opacity = '0'; }, 120);
   }
@@ -1344,8 +1438,9 @@ export class Game {
       }
 
       // Ally cameo lines over the reunion (timed, non-interactive).
-      while (this._finaleLineIdx < FINALE_LINES.length && this._finaleT >= FINALE_LINES[this._finaleLineIdx][0]) {
-        const [, who, text] = FINALE_LINES[this._finaleLineIdx++];
+      const finaleLines = this._finaleLines || FINALE_LINES;
+      while (this._finaleLineIdx < finaleLines.length && this._finaleT >= finaleLines[this._finaleLineIdx][0]) {
+        const [, who, text] = finaleLines[this._finaleLineIdx++];
         this.dialogueUI.showLine(who, text);
         this.dialogueUI.nextEl.style.visibility = 'hidden';
       }
@@ -1520,6 +1615,7 @@ export class Game {
 
     // Allies idle/animate; narrative proximity checks (Luma's hidden thread).
     this.npcManager.update(dt, this._elapsed, this.renderPos);
+    this.questManager.update(dt, this._elapsed, this.renderPos);
     this.director.update(this.renderPos, this.npcManager.getInteractables());
 
     // Spider animation state (freezes during hit-stop via timeScale).
@@ -1671,6 +1767,7 @@ const _finTo = new THREE.Vector3();
 const _finMid = new THREE.Vector3();
 const _finCam = new THREE.Vector3();
 const _finYawQ = new THREE.Quaternion();
+const _leadPos = new THREE.Vector3();
 const _panDir = new THREE.Vector3();
 const _panRight = new THREE.Vector3();
 const _footTmp = new THREE.Vector3();

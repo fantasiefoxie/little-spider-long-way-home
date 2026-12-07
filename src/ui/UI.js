@@ -11,6 +11,8 @@ const REGIONS_NAME = [
   'The Way Home',
 ];
 
+const MEMORY_ICONS = ['🌿', '✨', '🪲', '🐝'];
+
 function createElement(tagName, className, text) {
   const element = document.createElement(tagName);
   if (className) element.className = className;
@@ -124,9 +126,15 @@ export class UI {
       if (typeof this.callbacks.onOpenLevels === 'function') this.callbacks.onOpenLevels();
     });
 
+    const titleMemoriesButton = createButton('btn', 'Forest Memories 📖', 'Open Forest Memories');
+    titleMemoriesButton.addEventListener('click', () => {
+      this.callbacks.onOpenMemories?.();
+    });
+
     titleActions.appendChild(this._continueButton);
     titleActions.appendChild(playButton);
     titleActions.appendChild(titleLevelsButton);
+    titleActions.appendChild(titleMemoriesButton);
 
     const settingsPanel = createElement('section', 'settings-panel');
     settingsPanel.setAttribute('aria-label', 'Settings');
@@ -280,6 +288,10 @@ export class UI {
     pauseLevelsButton.addEventListener('click', () => {
       if (typeof this.callbacks.onOpenLevels === 'function') this.callbacks.onOpenLevels();
     });
+    const pauseMemoriesButton = createButton('btn', 'Forest Memories 📖', 'Open Forest Memories');
+    pauseMemoriesButton.addEventListener('click', () => {
+      this.callbacks.onOpenMemories?.();
+    });
     const pauseTitleButton = createButton('btn', 'Title', 'Return to the title screen');
     pauseTitleButton.addEventListener('click', () => {
       if (typeof this.callbacks.onQuitToTitle === 'function') this.callbacks.onQuitToTitle();
@@ -296,6 +308,7 @@ export class UI {
     pauseActions.appendChild(resumeButton);
     pauseActions.appendChild(restartButton);
     pauseActions.appendChild(pauseLevelsButton);
+    pauseActions.appendChild(pauseMemoriesButton);
     pauseActions.appendChild(pauseTitleButton);
     pauseActions.appendChild(this._pauseSoundButton);
     pauseActions.appendChild(this._pauseReducedMotionButton);
@@ -377,11 +390,41 @@ export class UI {
     levelPanel.appendChild(this._levelScroll);
     this._levelOverlay.appendChild(levelPanel);
 
+    // ----- Forest Memories overlay --------------------------------------
+    this._memoriesOverlay = createElement('div', 'ui-overlay memories-overlay hidden');
+    const memoriesPanel = createElement('section', 'panel level-panel memories-panel');
+    memoriesPanel.setAttribute('role', 'dialog');
+    memoriesPanel.setAttribute('aria-modal', 'true');
+    memoriesPanel.setAttribute('aria-label', 'Forest Memories');
+
+    const memoriesHeader = createElement('div', 'level-header memories-header');
+    const memoriesTitle = createElement('h2', 'level-title memories-title', 'Forest Memories');
+    this._memoriesBackButton = createButton(
+      'btn btn-small back-btn memories-back-btn',
+      'Back',
+      'Close Forest Memories'
+    );
+    this._memoriesBackButton.addEventListener('click', () => {
+      this.hideMemories();
+      this.callbacks.onCloseMemories?.();
+    });
+    memoriesHeader.appendChild(memoriesTitle);
+    memoriesHeader.appendChild(this._memoriesBackButton);
+
+    this._memoriesScroll = createElement('div', 'level-scroll memories-scroll');
+    this._memoriesList = createElement('div', 'memories-list');
+    this._memoriesScroll.appendChild(this._memoriesList);
+
+    memoriesPanel.appendChild(memoriesHeader);
+    memoriesPanel.appendChild(this._memoriesScroll);
+    this._memoriesOverlay.appendChild(memoriesPanel);
+
     this._root.appendChild(this._hud);
     this._root.appendChild(this._titleScreen);
     this._root.appendChild(this._pauseOverlay);
     this._root.appendChild(this._completeOverlay);
     this._root.appendChild(this._levelOverlay);
+    this._root.appendChild(this._memoriesOverlay);
     this._root.appendChild(this._toastArea);
 
     this.setMuted(false);
@@ -417,6 +460,7 @@ export class UI {
     this._pauseOverlay.classList.add('hidden');
     this._completeOverlay.classList.add('hidden');
     this._levelOverlay.classList.add('hidden');
+    this._memoriesOverlay.classList.add('hidden');
     this._interactionPrompt.classList.add('hidden');
     this._interactionPrompt.textContent = '';
     this._toast.classList.remove('toast-show');
@@ -434,6 +478,7 @@ export class UI {
     this._pauseOverlay.classList.add('hidden');
     this._completeOverlay.classList.add('hidden');
     this._levelOverlay.classList.add('hidden');
+    this._memoriesOverlay.classList.add('hidden');
     this._hud.classList.remove('hidden');
   }
 
@@ -443,6 +488,7 @@ export class UI {
     this._pauseOverlay.classList.add('hidden');
     this._completeOverlay.classList.add('hidden');
     this._levelOverlay.classList.add('hidden');
+    this._memoriesOverlay.classList.add('hidden');
     this._interactionPrompt.classList.add('hidden');
     this._interactionPrompt.textContent = '';
     this._toast.classList.remove('toast-show');
@@ -616,6 +662,64 @@ export class UI {
 
   hideLevelSelect() {
     this._levelOverlay.classList.add('hidden');
+  }
+
+  showMemories(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    this._memoriesList.textContent = '';
+
+    if (list.length === 0) {
+      this._memoriesList.appendChild(
+        createElement('p', 'memories-empty', 'No forest memories yet.')
+      );
+    }
+
+    list.forEach((entry, index) => {
+      const data = entry && typeof entry === 'object' ? entry : {};
+      const unlocked = Boolean(data.unlocked);
+      const card = createElement('article', unlocked ? 'memory-card' : 'memory-card locked');
+      if (data.id !== undefined && data.id !== null) {
+        card.dataset.memoryId = String(data.id);
+      }
+
+      const head = createElement('div', 'memory-card-head');
+      if (unlocked) {
+        const icon = createElement(
+          'span',
+          'memory-card-icon',
+          MEMORY_ICONS[index % MEMORY_ICONS.length]
+        );
+        icon.setAttribute('aria-hidden', 'true');
+        head.appendChild(icon);
+        head.appendChild(
+          createElement(
+            'h3',
+            'memory-card-title',
+            data.title ? String(data.title) : 'Untitled'
+          )
+        );
+        card.appendChild(head);
+        card.appendChild(
+          createElement('p', 'memory-card-text', data.text ? String(data.text) : '')
+        );
+      } else {
+        head.appendChild(createElement('h3', 'memory-card-title', '???'));
+        card.appendChild(head);
+        if (data.hint) {
+          card.appendChild(createElement('p', 'memory-card-hint', String(data.hint)));
+        }
+      }
+
+      this._memoriesList.appendChild(card);
+    });
+
+    this._memoriesScroll.scrollTop = 0;
+    this._memoriesOverlay.classList.remove('hidden');
+    if (this._memoriesBackButton) this._memoriesBackButton.focus();
+  }
+
+  hideMemories() {
+    this._memoriesOverlay.classList.add('hidden');
   }
 
   setMuted(muted) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CUTSCENES, DIALOGUES, NPC_DIALOGUES, PLACEMENTS, SIGNS, STAGE_EVENTS } from './StoryData.js';
-import { markCutsceneSeen, markDialogueComplete, setFlag, getFlag, recordChoice } from './NarrativeState.js';
+import { markCutsceneSeen, markDialogueComplete, setFlag, getFlag, recordChoice, questProgress } from './NarrativeState.js';
 
 const _d = new THREE.Vector3();
 
@@ -103,6 +103,25 @@ export class NarrativeDirector {
     return best;
   }
 
+  /** Relationship/quest-aware dialogue selection (flags, no numbers shown). */
+  _variantDialogue(target) {
+    const F = (k) => this.flag(k);
+    if (target.id === 'moss') {
+      if (target.role === 'streamlands' && !F('mossMapComplete') && questProgress(this.story, 'mossMap').complete) return 'moss_map_return';
+      if (target.role === 'intro' && this.story.completedDialogues.includes('moss_grove1') && !F('mossMapOffered')) return 'moss_map_offer';
+      if (target.role === 'cameo' && F('mossMapComplete')) return 'moss_home100_map';
+    }
+    if (target.id === 'luma') {
+      if (target.role === 'cameo' && !F('lumaLightsComplete') && questProgress(this.story, 'lumaLights').complete) return 'luma_lights_return';
+      if (target.role === 'cameo' && F('lumaLightsComplete')) return 'luma_home100_lights';
+    }
+    if (target.id === 'vesper') {
+      if (target.role === 'cameo' && F('vesperRouteComplete') && !F('vesperRouteSeen')) return 'vesper_route_return';
+      if (target.role === 'cameo' && F('vesperRouteComplete')) return 'vesper_home100_route';
+    }
+    return null;
+  }
+
   _npcLabel(a) {
     const names = { moss: 'Moss', luma: 'Luma', vesper: 'Vesper' };
     return `Talk to ${names[a.id] || a.id}`;
@@ -119,6 +138,12 @@ export class NarrativeDirector {
       this._signUse.set(key, used + 1);
       const text = lines[(used + this.stageId) % lines.length];
       if (this.cb.onDialogue) this.cb.onDialogue(null, { signText: text });
+      return true;
+    }
+    // Quest/relationship variants take precedence over the base tree.
+    const variant = this._variantDialogue(target);
+    if (variant && DIALOGUES[variant] && this.cb.onDialogue) {
+      this.cb.onDialogue(variant);
       return true;
     }
     const dialogueId = NPC_DIALOGUES[`${target.id}:${target.role}`];

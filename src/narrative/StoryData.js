@@ -634,6 +634,133 @@ export const DIALOGUES = {
       },
     },
   },
+
+  // ---- NP02 quest + variant dialogues (manager-authored) ----
+  moss_map_offer: {
+    id: 'moss_map_offer',
+    chapter: 2,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'One more thing. My map’s in pieces — storm scattered them like confetti. Three scraps, out on the branches.',
+        effects: [{ flag: 'mossMapOffered', value: true }],
+        choices: [
+          { label: 'I’ll gather them', choiceId: 'accept', next: 'accept', effects: [{ flag: 'mossMapStarted', value: true }] },
+          { label: 'Why me?', choiceId: 'why', next: 'why' },
+        ],
+      },
+      why: {
+        speaker: 'moss',
+        text: 'Because you’re the only one who travels the way the scraps fell. Up.',
+        next: 'accept',
+      },
+      accept: {
+        speaker: 'moss',
+        text: 'Look for pale scrolls where the route forks. Bring them back and I’ll show you a proper map. …Not that I need the help.',
+        effects: [{ flag: 'mossMapOffered', value: true }, { flag: 'mossMapStarted', value: true }],
+        end: true,
+      },
+    },
+  },
+  moss_map_return: {
+    id: 'moss_map_return',
+    chapter: 5,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'Is that— give it here. No, gently. …That’s the whole shape of it. The whole forest, in my hands again.',
+        effects: [{ flag: 'mossMapComplete', value: true }],
+        next: 'close',
+      },
+      close: {
+        speaker: 'moss',
+        text: 'I told myself I only helped you for the route. …Keep the map copy. You drew half of it.',
+        end: true,
+      },
+    },
+  },
+  luma_lights_return: {
+    id: 'luma_lights_return',
+    chapter: 9,
+    nodes: {
+      start: {
+        speaker: 'luma',
+        text: 'They’re all awake! Did you see? The whole path is blinking back at us!',
+        effects: [{ flag: 'lumaLightsComplete', value: true }],
+        next: 'close',
+      },
+      close: {
+        speaker: 'luma',
+        text: '(she loops a bright, happy circle and sheds sparkles like celebration confetti)',
+        end: true,
+      },
+    },
+  },
+  vesper_route_return: {
+    id: 'vesper_route_return',
+    chapter: 10,
+    nodes: {
+      start: {
+        speaker: 'vesper',
+        text: 'The nursery line holds. Every point sound. …You tied knots like a weaver.',
+        effects: [{ flag: 'vesperRouteSeen', value: true }],
+        next: 'close',
+      },
+      close: {
+        speaker: 'vesper',
+        text: 'Guard duty, it turns out. May your threads never snap, little spider.',
+        end: true,
+      },
+    },
+  },
+  moss_home100_map: {
+    id: 'moss_home100_map',
+    chapter: 10,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'Porch. House. Human. Told you the map would pay off. …Mind you stay this time.',
+        next: 'close',
+      },
+      close: {
+        speaker: 'spider',
+        text: '(she rests a pedipalp on his head-case, brief and certain)',
+        end: true,
+      },
+    },
+  },
+  luma_home100_lights: {
+    id: 'luma_home100_lights',
+    chapter: 10,
+    nodes: {
+      start: {
+        speaker: 'luma',
+        text: 'Porch light! And — oh — our light! They match! Everything matches!',
+        next: 'close',
+      },
+      close: {
+        speaker: 'spider',
+        text: '(she looks from Luma to the window and back, happy and a little overwhelmed)',
+        end: true,
+      },
+    },
+  },
+  vesper_home100_route: {
+    id: 'vesper_home100_route',
+    chapter: 10,
+    nodes: {
+      start: {
+        speaker: 'vesper',
+        text: 'The nursery sends its regards. And its thanks. Properly, this time.',
+        next: 'close',
+      },
+      close: {
+        speaker: 'vesper',
+        text: 'Fly safe, little spider. Mind your own threads now.',
+        end: true,
+      },
+    },
+  },
 };
 
 // Cutscenes — beats schema above. 'opening' is fully authored (vertical slice);
@@ -901,6 +1028,64 @@ export const CUTSCENES = {
     ],
   },
 };
+
+// ---------------------------------------------------------------- quests
+// Optional companion side quests (NP02). Objectives spawn as props resolved
+// against stage platforms at load; progress persists in save.story.quests.
+export const QUESTS = {
+  mossMap: {
+    id: 'mossMap',
+    giver: 'moss',
+    offeredFlag: 'mossMapOffered',
+    completeFlag: 'mossMapComplete',
+    objectives: [
+      { id: 'frag1', stage: 14, platform: 2, offset: [0, 0, 0], type: 'fragment', label: 'Map fragment — the grove bend' },
+      { id: 'frag2', stage: 23, platform: 3, offset: [0, 0, 0], type: 'fragment', label: 'Map fragment — the deep hollow' },
+      { id: 'frag3', stage: 38, platform: 4, offset: [0, 0, 0], type: 'fragment', label: 'Map fragment — the moving logs' },
+    ],
+  },
+  lumaLights: {
+    id: 'lumaLights',
+    giver: 'luma',
+    offeredFlag: 'lumaFriend',
+    completeFlag: 'lumaLightsComplete',
+    objectives: [
+      { id: 'light1', stage: 52, platform: 2, offset: [0.6, 1.1, 0], type: 'light', label: 'A sleeping light' },
+      { id: 'light2', stage: 56, platform: 3, offset: [-0.6, 1.1, 0], type: 'light', label: 'A sleeping light' },
+      { id: 'light3', stage: 63, platform: 2, offset: [0.4, 1.1, 0.4], type: 'light', label: 'A sleeping light' },
+      { id: 'light4', stage: 68, platform: 4, offset: [0, 1.1, -0.4], type: 'light', label: 'A sleeping light' },
+    ],
+  },
+  vesperRoute: {
+    id: 'vesperRoute',
+    giver: 'vesper',
+    offeredFlag: 'vesperReconciled',
+    completeFlag: 'vesperRouteComplete',
+    objectives: [
+      { id: 'silk1', stage: 92, platform: 2, offset: [0, 5.5, 0], type: 'silk', label: 'Broken silk point' },
+      { id: 'silk2', stage: 96, platform: 4, offset: [0, 5.5, 0], type: 'silk', label: 'Broken silk point' },
+      { id: 'silk3', stage: 99, platform: 3, offset: [0, 5.5, 0], type: 'silk', label: 'Broken silk point' },
+    ],
+  },
+};
+
+// Forest Memories collection entries. Unlock condition: a story flag, a
+// completed dialogue, or a seen cutscene (checked by Game._checkMemories).
+export const MEMORIES = [
+  { id: 'moss_meeting', title: "A Beetle's Map", text: 'Moss, met among the mushrooms — cautious, dry, and secretly kind.', hint: 'Someone in the grove knows the paths.', flag: 'metMoss' },
+  { id: 'moss_rescue', title: 'A Bridge for Friends', text: 'A thread across the Fallen Woods, and a friendship that needed no map.', hint: 'Help a beetle who is stuck high up.', flag: 'mossFriend' },
+  { id: 'map_complete', title: 'The Whole Map', text: 'Every torn scrap gathered — the forest, remembered.', hint: 'Moss is missing pieces of his map…', flag: 'mossMapComplete' },
+  { id: 'luma_meeting', title: 'The Little Light', text: 'Luma, who names every stone and fears no dark she hasn’t decorated.', hint: 'Something is glowing in the Twilight Forest.', flag: 'lumaFriend' },
+  { id: 'luma_lights', title: 'A Thousand Little Lights', text: 'The old path remembers how to shine, one small light at a time.', hint: 'Luma misses the lights along an old path.', flag: 'lumaLightsComplete' },
+  { id: 'vesper_nest', title: 'Why She Fights', text: 'A flooded nest, a hundred small hostages, and a captain doing her sums.', hint: 'See why the wasps guard their sky.', flag: 'vesperUnderstood' },
+  { id: 'old_roots', title: 'The Old Roots', text: 'The storm broke connections everywhere — not just at the nest.', hint: 'Listen at the roots of the oldest tree.', cutscene: 'old_roots' },
+  { id: 'nursery_route', title: 'The Broken Nursery Route', text: 'Silk reconnected, point by patient point. The way up is safe again.', hint: 'Vesper has a route that needs mending.', flag: 'vesperRouteComplete' },
+  { id: 'homecoming', title: 'The Long Way Home', text: 'Porch light, a familiar hand, and everyone she met carrying a little of the road.', hint: 'Finish the journey.', flag: 'homecomingDone' },
+];
+
+export const QUEST_IDS = new Set(Object.keys(QUESTS));
+export const OBJECTIVE_IDS = new Set(Object.values(QUESTS).flatMap((q) => q.objectives.map((o) => o.id)));
+export const MEMORY_IDS = new Set(MEMORIES.map((m) => m.id));
 
 export const CUTSCENE_IDS = new Set(Object.keys(CUTSCENES));
 export const DIALOGUE_IDS = new Set(Object.keys(DIALOGUES));
