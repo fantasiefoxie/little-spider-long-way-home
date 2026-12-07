@@ -4,7 +4,7 @@ import { getStageData, REGIONS, TOTAL_STAGES } from '../src/levels/LevelData.js'
 import { applyRopeConstraint, findBestAnchor } from '../src/physics/SwingPhysics.js';
 import { resolveCollisions, buildSpatialGrid, intersectsSegment } from '../src/physics/CollisionSystem.js';
 import { SpiderController } from '../src/player/SpiderController.js';
-import { platformColliders, surfaceHeightAt } from '../src/physics/PlatformShapes.js';
+import { platformColliders, surfaceHeightAt, adjustBouncePadHeights } from '../src/physics/PlatformShapes.js';
 import { groundHeightAt } from '../src/physics/CollisionSystem.js';
 import { ThirdPersonCamera } from '../src/camera/ThirdPersonCamera.js';
 import { defaultSave, recordComplete, totalDew } from '../src/game/GameState.js';
@@ -467,6 +467,102 @@ describe('QP03 spider personality — gaze', () => {
     expect(spider.headYaw).toBeGreaterThan(0.35); // looking right-forward
     for (let i = 0; i < 80; i++) spider.update(1 / 60, state(new THREE2.Vector3(-3, 0.6, 2)));
     expect(spider.headYaw).toBeLessThan(-0.35); // swings to the other side
+  });
+});
+
+describe('QP04 Phase 0 — rotated ellipsoid broad-phase bounds', () => {
+  const toBox3 = (c) => {
+    const b = new THREE.Box3(c.min.clone(), c.max.clone());
+    b.kind = c.kind;
+    if (c.shape) b.shape = c.shape;
+    if (c.strength !== undefined) b.strength = c.strength;
+    return b;
+  };
+
+  it('AABB extents follow the yaw at 0° / 45° / 90° / negative yaw', () => {
+    const C = new THREE.Vector3(0, 2, 0);
+    const R = new THREE.Vector3(6, 0.4, 1.2);
+    const at = (yaw) => halfExtents(yaw);
+    const halfExtents = (yaw) => {
+      const c = platformColliders({ position: [0, 2, 0], size: [12, 0.8, 2.4], kind: 'rock', rotY: yaw })[0];
+      return [(c.max.x - c.min.x) / 2, (c.max.z - c.min.z) / 2, (c.max.y - c.min.y) / 2];
+    };
+    expect(at(0)[0]).toBeCloseTo(6, 6);
+    expect(at(0)[1]).toBeCloseTo(1.2, 6);
+    expect(at(Math.PI / 2)[0]).toBeCloseTo(1.2, 6);
+    expect(at(Math.PI / 2)[1]).toBeCloseTo(6, 6);
+    const e45 = Math.sqrt((6 * Math.cos(Math.PI / 4)) ** 2 + (1.2 * Math.sin(Math.PI / 4)) ** 2);
+    expect(at(Math.PI / 4)[0]).toBeCloseTo(e45, 6);
+    expect(at(Math.PI / 4)[1]).toBeCloseTo(e45, 6); // symmetric at 45°
+    const en = at(-0.6);
+    expect(en[0]).toBeCloseTo(Math.sqrt((6 * Math.cos(-0.6)) ** 2 + (1.2 * Math.sin(-0.6)) ** 2), 6);
+    expect(en[2]).toBeCloseTo(0.4, 6); // vertical bounds unchanged
+    expect(C.y).toBe(2);
+  });
+
+  it('spatial grid indexes the rotated long-axis extremity', () => {
+    const [col] = platformColliders({ position: [0, 2, 0], size: [12, 0.8, 2.4], kind: 'rock', rotY: Math.PI / 2 });
+    const box = toBox3(col);
+    const grid = buildSpatialGrid([box], 2);
+    const out = [];
+    grid.query(0, 2, 5.8, 0.4, out);
+    expect(out).toContain(box);
+    grid.query(0, 2, -5.8, 0.4, out);
+    expect(out).toContain(box);
+    // After a moving-platform style shift (bounds + shape centre together),
+    // the extremity follows.
+    const d = new THREE.Vector3(10, 0, 0);
+    box.min.add(d); box.max.add(d); box.shape.center.add(d);
+    grid.query(10, 2, -5.8, 0.4, out);
+    // Note: grid was built pre-shift; Game rebuilds/moves via translate of cells —
+    // here we assert the SHAPE bounds themselves moved correctly:
+    expect(box.shape.center.x).toBeCloseTo(10, 6);
+    expect(surfaceHeightAt(box, 10, -5.8)).not.toBeNull();
+  });
+
+  it('collision resolution lands the sphere at the rotated extremity (broadphase path)', () => {
+    const [col] = platformColliders({ position: [0, 2, 0], size: [12, 0.8, 2.4], kind: 'rock', rotY: Math.PI / 2 });
+    const box = toBox3(col);
+    const pos = new THREE.Vector3(0, 1.95, 5.2); // sphere centre (0,2.45,5.2), surface ≈2.2 there
+    const vel = new THREE.Vector3(0, -4, 0);
+    const res = resolveCollisions(pos, vel, [box]);
+    expect(res.grounded).toBe(true);
+    expect(pos.z).toBeCloseTo(5.2, 1);
+  });
+
+  it('unrotated platforms keep identical bounds (regression guard)', () => {
+    const [c] = platformColliders({ position: [1, 2, 3], size: [4, 0.8, 2], kind: 'rock', rotY: 0 });
+    expect(c.min.x).toBeCloseTo(-1, 6);
+    expect(c.max.x).toBeCloseTo(3, 6);
+    expect(c.min.z).toBeCloseTo(2, 6);
+    expect(c.max.z).toBeCloseTo(4, 6);
+  });
+});
+
+describe('QP04 Phase 0.2 — bounce-pad occupancy', () => {
+  it('no pad sinks into or floats above its platform surface on any stage', () => {
+    let checked = 0;
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const n = adjustBouncePadHeights(s);
+      expect(n).toBe(s.bouncePads.length);
+      const cols = s.platforms.flatMap((p) => platformColliders(p));
+      for (const pad of s.bouncePads) {
+        checked++;
+        const [px, py, pz] = pad.position;
+        const half = (pad.size?.[1] ?? 0.6) / 2;
+        let surf = null;
+        for (const c of cols) {
+          const y = surfaceHeightAt(c, px, pz);
+          if (y !== null && (surf === null || y > surf)) surf = y;
+        }
+        expect(surf).not.toBeNull();
+        const gap = (py - half) - surf;
+        expect(gap).toBeGreaterThanOrEqual(-0.25);
+        expect(gap).toBeLessThanOrEqual(0.15);
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
   });
 });
 

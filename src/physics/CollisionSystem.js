@@ -18,6 +18,7 @@ const _delta = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const _sphere = new THREE.Sphere();
 const _u = new THREE.Vector3();
+const _surfLocal = new THREE.Vector3();
 const _surf = new THREE.Vector3();
 const _seg = new THREE.Vector3();
 const _ap = new THREE.Vector3();
@@ -124,6 +125,31 @@ function _resolveCylinder(shape, center, position) {
  * platform group rotation); all math happens in that frame and the
  * resulting normal is rotated back to world space.
  */
+/**
+ * Closest point on an axis-aligned ellipsoid (centre at origin, radii
+ * rx/ry/rz) to an exterior point (px,py,pz), via bisection on the
+ * standard parameter t where Q_i = r_i²·p_i / (t + r_i²).
+ */
+function _closestOnEllipsoid(px, py, pz, rx, ry, rz, out) {
+  const rx2 = rx * rx, ry2 = ry * ry, rz2 = rz * rz;
+  const f = (t) => {
+    const ax = (rx * px) / (t + rx2);
+    const ay = (ry * py) / (t + ry2);
+    const az = (rz * pz) / (t + rz2);
+    return ax * ax + ay * ay + az * az - 1;
+  };
+  let lo = 0;
+  let hi = Math.max(rx, ry, rz) * Math.max(1, Math.sqrt(px * px + py * py + pz * pz));
+  let guard = 0;
+  while (f(hi) > 0 && guard++ < 40) hi *= 2;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2;
+    if (f(mid) > 0) lo = mid; else hi = mid;
+  }
+  const t = (lo + hi) / 2;
+  out.set((rx2 * px) / (t + rx2), (ry2 * py) / (t + ry2), (rz2 * pz) / (t + rz2));
+}
+
 function _resolveEllipsoid(shape, center, position) {
   const c = shape.center;
   const r = shape.radii;
@@ -135,22 +161,38 @@ function _resolveEllipsoid(shape, center, position) {
   _u.set(lx / r.x, wy / r.y, lz / r.z);
   const L = _u.length();
   if (L < 1e-6) return false;
-  // Surface point in local frame, then rotate back to world.
-  const sx = (_u.x / L) * r.x, sy = (_u.y / L) * r.y, sz = (_u.z / L) * r.z;
-  _surf.set(c.x + sx * cosY + sz * sinY, c.y + sy, c.z - sx * sinY + sz * cosY);
-  // Gradient normal in local frame -> world.
+  if (L >= 1) {
+    // Exterior: true closest point on the ellipsoid (bisection on the
+    // standard parameter t; the radial-map approximation badly
+    // overestimates distance near the long-axis extremities).
+    _closestOnEllipsoid(lx, wy, lz, r.x, r.y, r.z, _surfLocal);
+    // Surface point local -> world.
+    _surf.set(
+      c.x + _surfLocal.x * cosY + _surfLocal.z * sinY,
+      c.y + _surfLocal.y,
+      c.z - _surfLocal.x * sinY + _surfLocal.z * cosY,
+    );
+    const d = _centerDistTo(_surf);
+    if (d >= PLAYER_RADIUS) return false;
+    // Normal = gradient at the closest point, rotated to world.
+    _delta.set(_surfLocal.x / (r.x * r.x), _surfLocal.y / (r.y * r.y), _surfLocal.z / (r.z * r.z));
+    _delta.normalize();
+    const gx = _delta.x, gz = _delta.z;
+    _delta.x = gx * cosY + gz * sinY;
+    _delta.z = -gx * sinY + gz * cosY;
+    _delta.normalize();
+    position.addScaledVector(_delta, PLAYER_RADIUS - d);
+    return true;
+  }
+  // Interior: push out along the gradient.
   _delta.set(lx / (r.x * r.x), wy / (r.y * r.y), lz / (r.z * r.z));
   if (_delta.lengthSq() < 1e-8) _delta.set(0, 1, 0);
   _delta.normalize();
-  const gx = _delta.x, gz = _delta.z;
-  _delta.x = gx * cosY + gz * sinY;
-  _delta.z = -gx * sinY + gz * cosY;
+  const igx = _delta.x, igz = _delta.z;
+  _delta.x = igx * cosY + igz * sinY;
+  _delta.z = -igx * sinY + igz * cosY;
   _delta.normalize();
-  if (L >= 1) {
-    const d = _centerDistTo(_surf);
-    if (d >= PLAYER_RADIUS) return false;
-    position.addScaledVector(_delta, PLAYER_RADIUS - d);
-  } else {
+  {
     // Centre inside the ellipsoid: push out along the gradient by the
     // remaining depth plus the player radius (approx via mean radius).
     const avgR = (r.x + r.y + r.z) / 3;

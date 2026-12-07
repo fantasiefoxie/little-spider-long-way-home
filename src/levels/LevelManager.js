@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getStageData } from './LevelData.js';
 import { groundHeightAt } from '../physics/CollisionSystem.js';
-import { platformColliders, cloneShape } from '../physics/PlatformShapes.js';
+import { platformColliders, cloneShape, adjustBouncePadHeights } from '../physics/PlatformShapes.js';
 
 /**
  * Loads a stage: builds the world via WorldBuilder, applies previously
@@ -27,6 +27,8 @@ export class LevelManager {
     // Visibility floors: never let fog/ambient swallow the playfield.
     stage.theme.fogNear = Math.max(stage.theme.fogNear ?? 25, 26);
     stage.theme.fogFar = Math.max(stage.theme.fogFar ?? 100, 105);
+    // Seat bounce pads on the true (shape-aware) surface before building.
+    adjustBouncePadHeights(stage);
     const built = this.worldBuilder.buildStage(stage);
 
     // Apply collected dew from the save.

@@ -32,9 +32,15 @@ export function makeEllipsoidCollider(center, radii, kind = 'solid', strength = 
     type: 'ellipsoid', center: center.clone(), radii: radii.clone(),
     yaw, cosY: Math.cos(yaw), sinY: Math.sin(yaw),
   };
+  // Conservative world-space AABB for the yawed ellipsoid (QP04 Phase 0):
+  // extents of the rotated ellipse along world X/Z. Unrotated radii would
+  // let broadphase (grid + resolve reject) miss the long-axis extremities.
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const extentX = Math.sqrt((radii.x * cos) ** 2 + (radii.z * sin) ** 2);
+  const extentZ = Math.sqrt((radii.x * sin) ** 2 + (radii.z * cos) ** 2);
   const c = {
-    min: new THREE.Vector3(center.x - radii.x, center.y - radii.y, center.z - radii.z),
-    max: new THREE.Vector3(center.x + radii.x, center.y + radii.y, center.z + radii.z),
+    min: new THREE.Vector3(center.x - extentX, center.y - radii.y, center.z - extentZ),
+    max: new THREE.Vector3(center.x + extentX, center.y + radii.y, center.z + extentZ),
     kind,
     shape,
   };
@@ -159,6 +165,31 @@ export function cloneShape(shape) {
     return { type: 'cylinder', a: shape.a.clone(), b: shape.b.clone(), ra: shape.ra, rb: shape.rb };
   }
   return { ...shape };
+}
+
+/**
+ * Seat bounce pads on the true platform surface. Stage data places pads
+ * from the old box-top convention; on logs (cylinder top ~1u above the
+ * box top) pads sank half-buried into the mesh (QP04 Phase 0.2).
+ * Mutates stage.bouncePads positions in place; returns adjusted count.
+ */
+export function adjustBouncePadHeights(stage) {
+  if (!stage.bouncePads?.length) return 0;
+  const cols = (stage.platforms || []).flatMap((p) => platformColliders(p));
+  let adjusted = 0;
+  for (const pad of stage.bouncePads) {
+    const [x, , z] = pad.position;
+    let surf = null;
+    for (const c of cols) {
+      const y = surfaceHeightAt(c, x, z);
+      if (y !== null && (surf === null || y > surf)) surf = y;
+    }
+    if (surf === null) continue;
+    const half = (pad.size?.[1] ?? 0.6) / 2;
+    pad.position[1] = surf + half - 0.12; // slight embed so the dome kisses the surface
+    adjusted++;
+  }
+  return adjusted;
 }
 
 /** Shift a shape by a delta (moving platforms). Mutates in place. */
