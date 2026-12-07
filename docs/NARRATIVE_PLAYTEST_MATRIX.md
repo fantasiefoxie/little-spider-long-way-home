@@ -58,6 +58,23 @@ the deterministic validator still apply unchanged.
 | Pause in dialogue → resume to dialogue; cutscene pause freeze | ✓ (NP01 verifier + NP01.1 live) |
 | Finale with cameos after fixes | ✓ finale → skip → complete, save intact |
 
+## Addendum — NP02.1 correction verification
+
+| Check | Result |
+|---|---|
+| Terminal node visible until advance (`moss_grove1` close node, live) | ✓ panel text present while in `dialogue` state; next advance closes |
+| Terminal effects once / onEnd once / invalid-choice safety | ✓ unit tests |
+| Stage 21 & 75 spawn 2 scouts (`scout-0`, `scout-1`) | ✓ live counts + unique ids |
+| Scout FSM independence (engaged scout never perturbs the other's patrol) | ✓ strengthened unit test |
+| Bramble patrol→telegraph→charge→recover | ✓ unit FSM walk |
+| Light collect → exactly one usable anchor; restored kindled + anchor on revisit | ✓ live (anchor attach verified via findBestAnchor + LOS) |
+| Silk reconnect → strand restored on revisit, no node respawn | ✓ live (group children/_silkLines) |
+| Fragment collected → absent on revisit | ✓ live |
+| Follow frozen in dialogue (Δ0.000), resumes without jump | ✓ live + unit |
+| Cutscene ownership (no idle overwrite; Luma follow starts post-intro) | ✓ live + unit |
+| Vesper return: progress-complete → return dialogue → both flags → memory → homecoming variant | ✓ live |
+| Finale with all quest rewards | ✓ conditional lines verified |
+
 ## Not verified live (honest list)
 
 - Full hand-played traversals of stages 21–99 start-to-finish (validator +
