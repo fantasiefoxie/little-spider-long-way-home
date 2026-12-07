@@ -1316,7 +1316,10 @@ export class WorldBuilder {
     if (!platforms.length) {
       minTopY = 0; maxTopY = 4; minX = -10; maxX = 10; minZ = -30; maxZ = 10;
     }
-    const groundY = minTopY - 14;
+    // WD07: ground layer sits 7.5u below the lowest platform top (was 14u
+    // of void). The disc is now collidable — see ground collider below —
+    // so falls land in the lower survival layer instead of the kill plane.
+    const groundY = minTopY - 7.5;
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
     const halfW = Math.max(6, (maxX - minX) / 2);
@@ -1346,6 +1349,8 @@ export class WorldBuilder {
     const anchorPoints = [];
     const platformGroups = [];
     const anchorTrunkSpots = [];
+    const hidingSpots = []; // WD07 ground-layer leaf piles (stealth cover)
+    const steppingLogs = []; // WD07 intermediate root-logs (recovery steps)
 
     // ------------------------------------------------------------ ground/depth
     const groundRadius = (Math.max(maxX - minX, maxZ - minZ) * 0.75 + 22) * 2;
@@ -1420,7 +1425,10 @@ export class WorldBuilder {
         }
       }
       if (blocked) continue;
-      const info = this._makeTree(tx, tz, groundY, rr(rand, 13, 19), rand, palette, occluders);
+      // WD07 height bands: short / medium / tall silhouettes.
+      const hRoll = rand();
+      const treeH = hRoll < 0.3 ? rr(rand, 6.5, 9) : hRoll < 0.75 ? rr(rand, 9.5, 13.5) : rr(rand, 14, 18);
+      const info = this._makeTree(tx, tz, groundY, treeH, rand, palette, occluders);
       group.add(info.group);
       treeInfos.push(info);
     }
@@ -1439,13 +1447,58 @@ export class WorldBuilder {
       group.add(disc);
     }
 
+    // WD07 hiding spots: leaf piles on the ground layer under/near the
+    // route. Deterministic from the stage rand; player-hidden logic and
+    // ground enemies read `hidingSpots` off the runtime.
+    {
+      const pileMat = stdMat(0x3d5a26, { roughness: 1 });
+      const idxs = platforms.length
+        ? [0.25, 0.55, 0.85].map((f) => Math.min(platforms.length - 1, Math.floor(platforms.length * f)))
+        : [];
+      for (const pi of idxs) {
+        const pl = platforms[pi];
+        const hx = THREE.MathUtils.clamp(pl.position[0] + rr(rand, 3, 5) * (rand() < 0.5 ? -1 : 1), cx - halfW - 4, cx + halfW + 4);
+        const hz = THREE.MathUtils.clamp(pl.position[2] + rr(rand, -2, 2), cz - halfL - 4, cz + halfL + 4);
+        const pile = blobMesh(pileMat, rand, 0.12, 12, 8);
+        pile.scale.set(rr(rand, 1.5, 2.1), 0.38, rr(rand, 1.5, 2.1));
+        pile.position.set(hx, groundY + 0.12, hz);
+        pile.castShadow = pile.receiveShadow = true;
+        group.add(pile);
+        this._fernsAt(group, hx, groundY + 0.1, hz, 3, rand, fernMaterial);
+        hidingSpots.push({ x: hx, y: groundY, z: hz, r: 1.9 });
+      }
+    }
+
     // ------------------------------------------------------------ platforms
+    const silkStrandMat = this._trackMat(new THREE.MeshBasicMaterial({
+      color: 0xf5efdd, transparent: true, opacity: 0.5, depthWrite: false,
+    }));
+    const _up = new THREE.Vector3(0, 1, 0);
     for (const p of platforms) {
       const pg = this._buildPlatform(p, rand, palette);
       group.add(pg);
       platformGroups.push(pg);
       for (const c of platformColliders(p)) colliders.push(c);
       if (p.kind === 'mushroom') this._tinySideMushrooms(pg, p, rand);
+      // WD07: suspended kinds (plank/leaf/porch) hang from visible silk
+      // strands converging above the platform — deliberate support.
+      if (p.kind === 'plank' || p.kind === 'leaf' || p.kind === 'porch') {
+        const topY = topOf(p);
+        const apex = new THREE.Vector3(p.position[0], topY + 5.5, p.position[2]);
+        for (const sgn of [-1, 1]) {
+          const foot = new THREE.Vector3(
+            p.position[0] + sgn * p.size[0] * 0.35,
+            topY + 0.05,
+            p.position[2] + sgn * p.size[2] * 0.18,
+          );
+          const len = foot.distanceTo(apex);
+          const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, len, 5), silkStrandMat);
+          strand.position.copy(foot).add(apex).multiplyScalar(0.5);
+          strand.quaternion.setFromUnitVectors(_up, apex.clone().sub(foot).normalize());
+          strand.castShadow = false;
+          group.add(strand);
+        }
+      }
     }
 
     // QP03 corner shrubs on ~40% of platforms (never centre-stage / on landings).
@@ -1679,9 +1732,12 @@ export class WorldBuilder {
       occluders.push(branch);
 
       const trunkEnd = anchorPos.clone().addScaledVector(dir, -branchLen / 2);
-      const trunkGeo = jitterByPosition(new THREE.CylinderGeometry(0.3, 0.5, 7.5, 10, 3), 0.05, rand);
+      // WD07: anchor trunks grow all the way down to the ground layer
+      // (were 7.5u stubs ending mid-air).
+      const trunkLen = Math.max(2, anchorPos.y - groundY + 0.4);
+      const trunkGeo = jitterByPosition(new THREE.CylinderGeometry(0.3, 0.55, trunkLen, 10, 3), 0.05, rand);
       const trunk = new THREE.Mesh(trunkGeo, barkMat());
-      trunk.position.set(trunkEnd.x, anchorPos.y - 2.4, trunkEnd.z);
+      trunk.position.set(trunkEnd.x, groundY + trunkLen / 2 - 0.2, trunkEnd.z);
       trunk.rotation.set(rr(rand, -0.06, 0.06), 0, rr(rand, -0.06, 0.06));
       trunk.castShadow = trunk.receiveShadow = true;
       group.add(trunk);
@@ -2353,6 +2409,73 @@ export class WorldBuilder {
     unfreeze(this._goalHead);
     if (this._human) unfreeze(this._human.group);
 
+    // WD07 recovery bounce pad: stages without authored pads get one on
+    // the ground layer (mid-stage, off the main line) — a guaranteed way
+    // back up alongside web-swinging. Collider order: platforms, authored
+    // bounce pads, this pad, then the ground (LevelManager offsets rely
+    // only on the platform segment).
+    if (!bouncePadsData.length) {
+      const rp = new THREE.Vector3(cx + halfW * 0.4, groundY + 0.45, cz);
+      const padGroup = new THREE.Group();
+      padGroup.position.copy(rp);
+      const pad = new THREE.Mesh(jitterByPosition(new THREE.SphereGeometry(1, 16, 10), 0.03, rand), mushroomCapMat());
+      pad.scale.set(1.1, 0.3, 1.1);
+      pad.castShadow = pad.receiveShadow = true;
+      padGroup.add(pad);
+      const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, 0.55, 10), stdMat(0xf3e6cf, { roughness: 0.9 }));
+      cushion.position.y = -0.35;
+      padGroup.add(cushion);
+      group.add(padGroup);
+      this._bounceAnim.push({ mesh: padGroup, phase: rand() * Math.PI * 2 });
+      colliders.push(makeEllipsoidCollider(rp, new THREE.Vector3(1.2, 0.3, 1.2), 'bounce', 13));
+    }
+
+    // WD07 intermediate elevations: rooted stepping logs between the
+    // ground layer and the route (jump hops + web finish). Runtime-only
+    // (not in stage.platforms, so the QP04 validator/story are unchanged);
+    // colliders appended after bounce pads, before the ground.
+    if (platforms.length >= 3) {
+      const stepIdxs = [platforms[Math.floor(platforms.length * 0.35)], platforms[Math.floor(platforms.length * 0.65)]];
+      const stepSpecs = [
+        { dy: 1.2, top: 1.6 },
+        { dy: 3.0, top: 3.4 },
+      ];
+      stepIdxs.forEach((base, si) => {
+        const spec = stepSpecs[si];
+        const side = rand() < 0.5 ? -1 : 1;
+        const sx = base.position[0] + side * rr(rand, 2.5, 4);
+        const sz = base.position[2] + rr(rand, -3, 3);
+        const stepObj = {
+          kind: 'log',
+          position: [sx, groundY + spec.dy, sz],
+          size: [3.2, 0.8, 2.2],
+          rotY: rr(rand, -0.3, 0.3),
+        };
+        const sg = this._buildPlatform(stepObj, rand, palette);
+        group.add(sg);
+        for (const c of platformColliders(stepObj)) colliders.push(c);
+        // rooted support trunk from the log down to the ground layer
+        const support = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.22, 0.4, spec.dy + 0.4, 8), barkMat());
+        support.position.set(sx, groundY + (spec.dy + 0.4) / 2 - 0.2, sz);
+        support.castShadow = support.receiveShadow = true;
+        group.add(support);
+        steppingLogs.push({ x: sx, topY: groundY + spec.top, z: sz });
+      });
+    }
+
+    // WD07 ground collider: the visual disc becomes walkable terrain.
+    // Top face at groundY; radius slightly inside the visual disc so the
+    // edge reads as a real drop-off back to the kill plane.
+    {
+      const gr = groundRadius * 0.92;
+      colliders.push({
+        min: new THREE.Vector3(cx - gr, groundY - 1, cz - gr),
+        max: new THREE.Vector3(cx + gr, groundY, cz + gr),
+        kind: 'ground',
+      });
+    }
+
     const startPos = stage.start ? V3(stage.start.position) : new THREE.Vector3(cx, maxTopY, maxZ);
     return {
       group,
@@ -2367,6 +2490,9 @@ export class WorldBuilder {
       occluders,
       platformGroups,
       human: this._human,
+      groundY,
+      hidingSpots,
+      steppingLogs,
     };
   }
 

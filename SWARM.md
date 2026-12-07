@@ -206,6 +206,15 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **DEFECT FIXED**: Vesper stage-90 lead follow missing on revisit (only set in `_onCutsceneDone`); added shared `_vesperLeadTarget()` + stage-load revisit branch mirroring Luma-51. Live: 0.1u → 6.6u displacement. Luma follow displaced 32.4u during traversal hops.
 - **Protocol doc**: `docs/quality-pass-06-playthrough-protocol.md` (human run still pending). Report: `docs/quality-pass-06-report.md`. Tests 66/66, build passes.
 
+## World Design Pass 07 (branch `world-design-pass-07`, base `606d0c7`)
+
+- **Batch A audit**: ground disc was visual-only at minTopY−14 with no collider (falling = kill-plane respawn); anchor trunks were 7.5u mid-air stubs. Doc: `WORLD_DESIGN_PASS_07_BASELINE_AUDIT.md`.
+- **Batch B grounded world** (WorldBuilder): ground raised to minTopY−7.5 **with collider** (kind 'ground', appended last preserving collider order); killY now groundY−16 via existing lowest-top math; tree height bands (short/med/tall); anchor trunks extended to ground; silk strands on plank/leaf/porch; 3 hiding leaf piles + 2 rooted stepping logs per stage; recovery bounce pad on the 70 pad-less stages → every stage ≥1 pad.
+- **Batch C falling**: landing on ground = normal grounded play (progress preserved); first-landing `groundfall` hint; water/kill-plane hazards unchanged. Live: stage13 fall→walk 16.3u alive; stage50 water still lethal.
+- **Batch D/E enemies+stealth** (EnemyManager + Game): bramble `role:'ground'` (±6u ground patrol) on stages 13/27/41/54/63/74/84/94; hidden-in-leaves (grounded+slow+in pile) → detection ×0.35 + telegraph abort; pounce from above → 3s stun + vy≥7 bounce event. Unit + live verified (stage13 charge/stun/hidden).
+- **Batch F recovery**: pad launch vy+12.4 ✓, ground→step1 jump ✓, reel-climb to upper airspace ✓; step2→platform final hop **partial** (bot landing precision; documented). **Batch G**: camera y-clamp ≥ groundY+0.5.
+- **Tests 71/71** (+5 WD07 incl. LevelManager integration w/ canvas stub). **100-stage live matrix clean** (ground/steps/spots/pad everywhere, 0 console errors). Docs: `docs/WORLD_DESIGN_PASS_07_*.md` ×7.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

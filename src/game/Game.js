@@ -1573,7 +1573,10 @@ export class Game {
       this._updateMovingPlatforms();
       this.controller.update(FIXED, input, physWorld);
       // Enemies decide on the same fixed clock; contact = knockback (never death).
-      for (const ev of this.enemyManager.update(FIXED, this.controller.position, rt.colliders)) {
+      for (const ev of this.enemyManager.update(FIXED, this.controller.position, rt.colliders, {
+        playerVel: this.controller.velocity,
+        playerHidden: this._isPlayerHidden(rt),
+      })) {
         this._handleEnemyEvent(ev);
       }
       input.jumpPressed = false; // edge consumed by first step; buffer lives in controller
@@ -1582,6 +1585,11 @@ export class Game {
     }
     if (steps === 5) this._accumulator = 0; // drop backlog rather than spiral
     if (steps > 0) this._jumpQueued = false;
+    // WD07: first arrival on the ground layer — teach the new rules once.
+    if (this.controller.grounded && rt.groundY !== undefined &&
+        this.controller.position.y <= rt.groundY + 0.6) {
+      this._hint('groundfall', 'Down on the forest floor', 'Swing back up to a branch — or hide in the leaf piles.');
+    }
     const tPhysics = performance.now();
 
     // Render interpolation between the last two physics states.
@@ -1679,6 +1687,10 @@ export class Game {
 
     this.worldBuilder.update(dt, this._elapsed, this.renderPos);
     this.camCtrl.update(dt, this.renderPos, this.controller.velocity, rt.colliders, rt.occluders);
+    // WD07: never let the camera sink below the ground layer.
+    if (rt.groundY !== undefined) {
+      this.camera.position.y = Math.max(this.camera.position.y, rt.groundY + 0.5);
+    }
     this._updateWebVisual(dt, this.renderPos);
     this._updateParticles(dt);
     this._updateSun();
@@ -1707,8 +1719,25 @@ export class Game {
     }
   }
 
+  /** WD07 stealth state: grounded on the ground layer, still, in a leaf pile. */
+  _isPlayerHidden(rt) {
+    if (!this.controller.grounded || rt.groundY === undefined || !rt.hidingSpots?.length) return false;
+    const pos = this.controller.position;
+    if (pos.y > rt.groundY + 1.2) return false;
+    const hSpeed = Math.hypot(this.controller.velocity.x, this.controller.velocity.z);
+    if (hSpeed > 1.6) return false;
+    return rt.hidingSpots.some((s) => Math.hypot(pos.x - s.x, pos.z - s.z) < s.r);
+  }
+
   /** Enemy events from the fixed-step EnemyManager: telegraphs warn, hits knock back. */
   _handleEnemyEvent(ev) {
+    if (ev.type === 'stun') {
+      // Pounce landed: bounce off the stunned enemy.
+      this.controller.velocity.y = Math.max(this.controller.velocity.y, 7);
+      this.audio.sfx('bounce', this._panFor(ev.pos || this.controller.position));
+      this.burst((ev.pos || this.controller.position).clone().add(new THREE.Vector3(0, 0.6, 0)), 0xffffff, 10, 2.2, 2);
+      return;
+    }
     if (ev.type === 'telegraph') {
       if (this._elapsed - (this._lastWarnAt || 0) > 0.8) {
         this._lastWarnAt = this._elapsed;

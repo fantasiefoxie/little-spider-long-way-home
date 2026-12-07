@@ -60,6 +60,17 @@ export const SIGNS = [
 // Authored actor/enemy placements per stage (see schema note above).
 export const PLACEMENTS = {
   11: [{ kind: 'moss', id: 'moss', platform: 1, offset: [0, 0, 0], role: 'intro' }],
+  // WD07 ground-layer brambles: patrol the forest floor beside the route
+  // (one per region; EnemyManager role 'ground' — surface Y from the
+  // ground collider, ±6u patrol bounds).
+  13: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  27: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  41: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  54: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  63: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  74: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  84: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
+  94: [{ kind: 'bramble', id: 'groundbramble', platform: 3, offset: [5, 0, 0], role: 'ground' }],
   17: [{ kind: 'moss', id: 'moss', platform: 2, offset: [0, 0, 0], role: 'signpost' }],
   18: [{ kind: 'scout', id: 'scout', platform: 3, offset: [0, 3.5, 0], role: 'cameo' }],
   21: [

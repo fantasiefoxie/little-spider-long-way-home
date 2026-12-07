@@ -290,9 +290,17 @@ export class EnemyManager {
         const z = plat.position[2] + off[2];
         if (nearStartOrGoal(x, z)) return;
 
-        const bounds = _platformBounds(plat);
-        bounds.minX += BRAMBLE_INSET; bounds.maxX -= BRAMBLE_INSET;
-        bounds.minZ += BRAMBLE_INSET; bounds.maxZ -= BRAMBLE_INSET;
+        // WD07 ground role: free ±6u ground patrol around the spawn point
+        // (surface Y comes from the ground collider at its XZ).
+        const groundRole = pl.role === 'ground';
+        let bounds;
+        if (groundRole) {
+          bounds = { minX: x - 6, maxX: x + 6, minZ: z - 6, maxZ: z + 6 };
+        } else {
+          bounds = _platformBounds(plat);
+          bounds.minX += BRAMBLE_INSET; bounds.maxX -= BRAMBLE_INSET;
+          bounds.minZ += BRAMBLE_INSET; bounds.maxZ -= BRAMBLE_INSET;
+        }
         if (bounds.minX > bounds.maxX) {
           const c = (bounds.minX + bounds.maxX) / 2;
           bounds.minX = c; bounds.maxX = c;
@@ -330,6 +338,7 @@ export class EnemyManager {
           dir: 1,
           chargeDir: new THREE.Vector3(0, 0, 0),
           hitThisCharge: false,
+          groundRole,
         });
       }
     });
@@ -338,7 +347,7 @@ export class EnemyManager {
   /**
    * Fixed-step update. @returns {Array<{type:string, pos?:THREE.Vector3, enemyId:*}>}
    */
-  update(dtFixed, playerPos, colliders) {
+  update(dtFixed, playerPos, colliders, opts = {}) {
     const events = [];
     const dt = (dtFixed === undefined || dtFixed === null) ? 1 / 60 : Math.max(0, Number(dtFixed) || 0);
     const cols = (colliders && colliders.length) ? colliders : this._colliders;
@@ -346,11 +355,27 @@ export class EnemyManager {
     const centre = player
       ? new THREE.Vector3(player.x, player.y + PLAYER_HALF_HEIGHT, player.z)
       : null;
+    // WD07 senses: falling pounce (combat) + hidden-in-leaves (stealth).
+    const sense = {
+      hidden: !!opts.playerHidden,
+      playerVel: opts.playerVel ? _xyz(opts.playerVel) : null,
+    };
 
     for (const rec of this.enemies) {
       rec.animT += dt;
-      if (rec.kind === 'scout') this._updateScout(rec, dt, player, centre, cols, events);
-      else this._updateBramble(rec, dt, player, centre, cols, events);
+      // Pounce: player falling feet-first onto the enemy stuns it and
+      // bounces the spider off (the spider-scale "combat" interaction).
+      if (player && sense.playerVel && sense.playerVel.y < -2.5 && rec.state !== 'stunned') {
+        const topY = rec.pos.y + (rec.kind === 'scout' ? 0.55 : 0.75);
+        if (_distXZ(rec.pos.x, rec.pos.z, player.x, player.z) < 0.95 &&
+            player.y > topY - 0.35 && player.y < topY + 1.15) {
+          rec.state = 'stunned';
+          rec.stateT = 0;
+          events.push({ type: 'stun', pos: rec.group.position.clone(), enemyId: rec.id });
+        }
+      }
+      if (rec.kind === 'scout') this._updateScout(rec, dt, player, centre, cols, events, sense);
+      else this._updateBramble(rec, dt, player, centre, cols, events, sense);
     }
     return events;
   }
@@ -371,12 +396,17 @@ export class EnemyManager {
     );
   }
 
-  _updateScout(rec, dt, player, centre, cols, events) {
+  _updateScout(rec, dt, player, centre, cols, events, sense = {}) {
     const { group, parts } = rec;
     rec.stateT += dt;
     const bob = Math.sin(rec.animT * 2.4 + rec.phase) * 0.3;
 
-    if (rec.state === 'patrol') {
+    if (rec.state === 'stunned') {
+      _flapWings(parts, 1.1, 0.05, 5, rec.animT, rec.phase); // wings droop
+      this._clampScoutAboveSurface(rec, cols);
+      this._syncScoutGroup(rec, { bobY: bob * 0.15 });
+      if (rec.stateT >= 3) { rec.state = 'recover'; rec.stateT = 0; }
+    } else if (rec.state === 'patrol') {
       _flapWings(parts, 0.5, 0.55, 40, rec.animT, rec.phase);
       const target = rec.goingToB ? rec.b : rec.a;
       const dx = target.x - rec.pos.x;
@@ -399,7 +429,8 @@ export class EnemyManager {
       this._clampScoutAboveSurface(rec, cols);
       this._syncScoutGroup(rec, { bobY: bob });
 
-      if (centre && group.position.distanceTo(centre) < SCOUT_DETECT_R) {
+      const detR = SCOUT_DETECT_R * (sense.hidden ? 0.35 : 1);
+      if (centre && group.position.distanceTo(centre) < detR) {
         rec.state = 'telegraph';
         rec.stateT = 0;
         events.push({ type: 'telegraph', enemyId: rec.id });
@@ -408,6 +439,12 @@ export class EnemyManager {
         );
       }
     } else if (rec.state === 'telegraph') {
+      // WD07 stealth: a hidden spider breaks the scout's interest.
+      if (sense.hidden && rec.stateT > 0.2) {
+        rec.state = 'patrol';
+        rec.stateT = 0;
+        rec.goingToB = rec.pos.distanceTo(rec.b) > rec.pos.distanceTo(rec.a);
+      }
       _flapWings(parts, 0.5, 0.6, 65, rec.animT, rec.phase);
       if (centre) {
         group.rotation.y = _dampAngle(
@@ -492,12 +529,25 @@ export class EnemyManager {
     });
   }
 
-  _updateBramble(rec, dt, player, centre, cols, events) {
+  _updateBramble(rec, dt, player, centre, cols, events, sense = {}) {
     const { group, parts } = rec;
     const bounds = rec.bounds;
     rec.stateT += dt;
 
-    if (rec.state === 'patrol') {
+    if (rec.state === 'stunned') {
+      group.scale.y = 0.85;
+      if (parts.head) parts.head.rotation.x = 0.3;
+      this._brambleLegs(rec, 0.05, 3);
+      group.rotation.z = Math.sin(rec.stateT * 9 + rec.phase) * 0.1;
+      this._syncBrambleGroup(rec, cols);
+      if (rec.stateT >= 3) {
+        rec.state = 'recover';
+        rec.stateT = 0;
+        group.scale.y = 1;
+        group.rotation.z = 0;
+        if (parts.head) parts.head.rotation.x = 0;
+      }
+    } else if (rec.state === 'patrol') {
       group.scale.y = 1;
       group.rotation.z = 0;
       if (parts.head) parts.head.rotation.x = 0;
@@ -527,7 +577,9 @@ export class EnemyManager {
       if (player) {
         const hd = _distXZ(rec.pos.x, rec.pos.z, player.x, player.z);
         const dy = Math.abs(player.y - rec.pos.y);
-        if (hd <= BRAMBLE_DETECT_R && dy < BRAMBLE_DETECT_DY) {
+        const detR = BRAMBLE_DETECT_R * (sense.hidden ? 0.35 : 1);
+        const dyLim = rec.groundRole ? 2.5 : BRAMBLE_DETECT_DY;
+        if (hd <= detR && dy < dyLim) {
           rec.state = 'telegraph';
           rec.stateT = 0;
           events.push({ type: 'telegraph', enemyId: rec.id });
@@ -535,6 +587,13 @@ export class EnemyManager {
         }
       }
     } else if (rec.state === 'telegraph') {
+      // WD07 stealth: hiding breaks off the charge before it starts.
+      if (sense.hidden && rec.stateT > 0.15) {
+        rec.state = 'patrol';
+        rec.stateT = 0;
+        group.scale.y = 1;
+        if (parts.head) parts.head.rotation.x = 0;
+      }
       group.scale.y = BRAMBLE_CROUCH_Y;
       if (parts.head) parts.head.rotation.x = 0.25;
       this._brambleLegs(rec, 0.04, 4);

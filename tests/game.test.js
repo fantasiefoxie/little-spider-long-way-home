@@ -1007,6 +1007,159 @@ describe('NP03 — narrative integrity invariants', () => {
   });
 });
 
+describe('WD07 — grounded world & lower layer', () => {
+  const groundTopFor = (stage) => Math.min(...stage.platforms.map((p) => p.position[1] + p.size[1] / 2)) - 7.5;
+
+  // WorldBuilder textures use a 2D canvas context; stub a no-op one so
+  // full stage builds can run headless.
+  const _origCreateElement = typeof document !== 'undefined' ? document.createElement : null;
+  const _ctx2d = new Proxy({}, {
+    get: (t, k) => {
+      if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (k === 'measureText') return () => ({ width: 0 });
+      if (typeof k === 'string') return () => {};
+      return undefined;
+    },
+    set: () => true,
+  });
+  let _stubbed = false;
+  const stubCanvas = () => {
+    if (_stubbed) return;
+    _stubbed = true;
+    const fakeCanvas = () => ({ width: 0, height: 0, getContext: () => _ctx2d, toDataURL: () => '' });
+    if (typeof globalThis.document === 'undefined') {
+      globalThis.document = { createElement: (tag) => fakeCanvas() };
+    } else if (globalThis.document.createElement) {
+      const orig = globalThis.document.createElement.bind(globalThis.document);
+      globalThis.document.createElement = (tag) => (tag === 'canvas' ? fakeCanvas() : orig(tag));
+    }
+  };
+
+  it('runtime has a collidable ground layer, kill plane below it, hiding spots', async () => {
+    stubCanvas();
+    const { WorldBuilder } = await import('../src/world/WorldBuilder.js');
+    const { LevelManager } = await import('../src/levels/LevelManager.js');
+    const scene = new THREE.Scene();
+    const lm = new LevelManager(scene, new WorldBuilder(scene));
+    for (const sid of [1, 13, 50, 100]) {
+      const stage = getStageData(sid);
+      const rt = lm.load(sid, { dew: {} });
+      const ground = rt.colliders.find((c) => c.kind === 'ground');
+      expect(ground, `stage ${sid} ground collider`).toBeTruthy();
+      expect(Math.abs(ground.max.y - groundTopFor(stage)), `stage ${sid} ground top`).toBeLessThan(0.01);
+      expect(rt.groundY, `stage ${sid} groundY`).toBeCloseTo(groundTopFor(stage), 5);
+      expect(rt.killY, `stage ${sid} killY below ground`).toBeLessThan(rt.groundY);
+      expect(rt.hidingSpots.length, `stage ${sid} hiding spots`).toBe(3);
+      expect(rt.steppingLogs.length, `stage ${sid} stepping logs`).toBe(2);
+      expect(Math.abs(rt.steppingLogs[0].topY - (rt.groundY + 1.6))).toBeLessThan(0.76);
+      expect(Math.abs(rt.steppingLogs[1].topY - (rt.groundY + 3.4))).toBeLessThan(0.76);
+      lm.dispose();
+    }
+  });
+
+  it('stages without authored bounce pads gain a ground recovery pad', async () => {
+    stubCanvas();
+    const { WorldBuilder } = await import('../src/world/WorldBuilder.js');
+    const { LevelManager } = await import('../src/levels/LevelManager.js');
+    const scene = new THREE.Scene();
+    const lm = new LevelManager(scene, new WorldBuilder(scene));
+    const rt1 = lm.load(1, { dew: {} }); // stage 1: no authored pads
+    const bounces1 = rt1.colliders.filter((c) => c.kind === 'bounce');
+    expect(bounces1.length).toBe(1);
+    expect(Math.abs(bounces1[0].max.y - rt1.groundY)).toBeLessThan(1.2);
+    lm.dispose();
+    const rt13 = lm.load(13, { dew: {} }); // stage 13: authored pads exist
+    const authored = getStageData(13).bouncePads.length;
+    expect(rt13.colliders.filter((c) => c.kind === 'bounce').length).toBe(authored);
+    lm.dispose();
+  });
+
+  const groundRuntimeFor = (stageId) => {
+    const stage = getStageData(stageId);
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      if (c.strength !== undefined) b.strength = c.strength;
+      return b;
+    });
+    const gy = groundTopFor(stage);
+    const ground = new THREE.Box3(
+      new THREE.Vector3(-80, gy - 1, -400), new THREE.Vector3(80, gy, 80));
+    ground.kind = 'ground';
+    return { stage, colliders: [...colliders, ground], groundY: gy };
+  };
+
+  it('ground bramble spawns on the ground layer with ±6 patrol and is deterministic', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const run = () => {
+      const mgr = new EnemyManager(new THREE.Scene());
+      const rt = groundRuntimeFor(13);
+      mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+      const b = mgr.enemies.find((e) => e.groundRole);
+      expect(b, 'ground bramble spawned').toBeTruthy();
+      expect(Math.abs(b.pos.y - rt.groundY)).toBeLessThan(0.3);
+      expect(b.bounds.maxX - b.bounds.minX).toBeCloseTo(12, 5);
+      const far = new THREE.Vector3(0, rt.groundY + 30, 0);
+      for (let i = 0; i < 180; i++) mgr.update(1 / 60, far, rt.colliders);
+      const out = { x: b.pos.x, z: b.pos.z, y: b.pos.y };
+      mgr.dispose();
+      return out;
+    };
+    const a = run();
+    const b = run();
+    expect(a).toEqual(b);
+  });
+
+  it('hiding in the leaves suppresses bramble detection', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const setup = () => {
+      const mgr = new EnemyManager(new THREE.Scene());
+      const rt = groundRuntimeFor(13);
+      mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+      const b = mgr.enemies.find((e) => e.groundRole);
+      return { mgr, rt, b };
+    };
+    { // hidden: player 4u away on the ground → stays patrol
+      const { mgr, rt, b } = setup();
+      const player = new THREE.Vector3(b.pos.x + 4, rt.groundY, b.pos.z);
+      for (let i = 0; i < 90; i++) mgr.update(1 / 60, player, rt.colliders, { playerHidden: true });
+      expect(b.state).toBe('patrol');
+      mgr.dispose();
+    }
+    { // visible: same spot → telegraphs
+      const { mgr, rt, b } = setup();
+      const player = new THREE.Vector3(b.pos.x + 4, rt.groundY, b.pos.z);
+      let sawTelegraph = false;
+      for (let i = 0; i < 90 && !sawTelegraph; i++) {
+        const evs = mgr.update(1 / 60, player, rt.colliders, { playerHidden: false });
+        if (evs.some((e) => e.type === 'telegraph')) sawTelegraph = true;
+      }
+      expect(sawTelegraph).toBe(true);
+      mgr.dispose();
+    }
+  });
+
+  it('pouncing onto an enemy from above stuns it (event + state)', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const mgr = new EnemyManager(new THREE.Scene());
+    const rt = groundRuntimeFor(13);
+    mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    const player = new THREE.Vector3(b.pos.x, rt.groundY + 1.2, b.pos.z);
+    const evs = mgr.update(1 / 60, player, rt.colliders, {
+      playerVel: new THREE.Vector3(0, -5, 0),
+      playerHidden: false,
+    });
+    expect(evs.some((e) => e.type === 'stun')).toBe(true);
+    expect(b.state).toBe('stunned');
+    mgr.dispose();
+  });
+});
+
 describe('QP05 — sign variety', () => {
   it('every region has at least six unique sign lines', async () => {
     const { SIGNS } = await import('../src/narrative/StoryData.js');
