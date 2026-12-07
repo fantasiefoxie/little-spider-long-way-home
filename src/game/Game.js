@@ -657,8 +657,9 @@ export class Game {
       this.npcManager.spawnForStage(stageId, this.runtime, placements);
       this.enemyManager.spawnForStage(stageId, this.runtime, placements);
       this.questManager.spawnForStage(stageId, this.runtime);
-      // Authored companion segments for this stage.
-      if (stageId === 51 && this.npcManager.setFollow) {
+      // Authored companion segments for this stage. Luma's follow starts
+      // only AFTER her intro has been seen (never during its cutscene).
+      if (stageId === 51 && this.npcManager.setFollow && this.save.story.seenCutscenes.includes('luma_intro')) {
         this.npcManager.setFollow('luma', () => this.controller.position, { x: 1.8, y: 1.6, z: 1.8 });
       }
       if (stageId === 55 && this.npcManager.gotoPoint) {
@@ -1200,6 +1201,7 @@ export class Game {
     this.audio.setSwing(0);
     this.ui.promptInteraction(null);
     this.anchorHint.visible = false;
+    this._cutsceneOwned = new Set(this.npcManager.getActorsMap().keys());
     this.cutsceneDirector.play(scene, {
       camera: this.camera,
       spider: this.spider.group,
@@ -1224,6 +1226,11 @@ export class Game {
     this.camCtrl.reset(this.controller.position, this.runtime.startYaw + Math.PI);
     this.camCtrl.frozen = false;
     this.state = 'playing';
+    // Stage-51: Luma's follow segment begins only now that her intro is done.
+    if (id === 'luma_intro' && this.npcManager.setFollow) {
+      this.npcManager.setFollow('luma', () => this.controller.position, { x: 1.8, y: 1.6, z: 1.8 });
+      this.director.applyFlag('lumaFriend', true); // befriended by witnessing the intro (skip-safe)
+    }
     // Stage-90 cooperative beat: Vesper takes point through her former territory.
     if (id === 'reconciliation' && this.npcManager.setFollow) {
       this.npcManager.setFollow('vesper', () => {
@@ -1282,6 +1289,13 @@ export class Game {
 
     // Goal. (Stage 100 diverts into the homecoming sequence instead.)
     if (center.distanceTo(rt.goalPosition.clone().add(_halfUp)) < 2.5) {
+      // Vesper's route-return dialogue sits beside the goal: let the player
+      // converse first instead of the finale pre-empting the interaction.
+      if (this.stageId === TOTAL_STAGES && !this.director.flag('vesperRouteSeen') &&
+          questProgress(this.save.story, 'vesperRoute').complete) {
+        const vesper = this.npcManager.getActor('vesper');
+        if (vesper && vesper.position.distanceTo(p) < 4.5) return;
+      }
       if (this.stageId === TOTAL_STAGES) this._startFinale();
       else this._completeStage();
       return;
@@ -1457,7 +1471,7 @@ export class Game {
     }
 
     if (this.state === 'dialogue') {
-      this.npcManager.update(dt, this._elapsed, this.renderPos);
+      this.npcManager.update(dt, this._elapsed, this.renderPos, { actionsFrozen: true });
       let lookTarget = null;
       const spk = this._dialogue?.runner?.current()?.speaker;
       if (spk && spk !== 'sign') {
@@ -1483,7 +1497,7 @@ export class Game {
       const actingSpider = this.cutsceneDirector._currentActActor === 'spider';
       this.cutsceneDirector.update(dt);
       if (this.cutsceneDirector.isPlaying) {
-        this.npcManager.update(dt, this._elapsed, this.renderPos);
+        this.npcManager.update(dt, this._elapsed, this.renderPos, { cutsceneOwnedIds: this._cutsceneOwned });
         if (actingSpider) this.renderPos.copy(this.spider.group.position);
         this._computeFootPlant(rt.colliders);
         this.spider.update(dt, {

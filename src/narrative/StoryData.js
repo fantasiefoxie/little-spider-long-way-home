@@ -119,7 +119,7 @@ export const PLACEMENTS = {
   100: [
     { kind: 'moss', id: 'moss', platform: -1, offset: [-2.6, 0, 1.6], role: 'cameo' },
     { kind: 'luma', id: 'luma', platform: -1, offset: [2.8, 1.6, 1.2], role: 'cameo' },
-    { kind: 'vesper', id: 'vesper', platform: -1, offset: [2.2, 3.2, -1.2], role: 'cameo' },
+    { kind: 'vesper', id: 'vesper', platform: -1, offset: [3.2, 3.2, -2.2], role: 'cameo' },
   ],
 };
 
@@ -703,7 +703,10 @@ export const DIALOGUES = {
       start: {
         speaker: 'vesper',
         text: 'The nursery line holds. Every point sound. …You tied knots like a weaver.',
-        effects: [{ flag: 'vesperRouteSeen', value: true }],
+        effects: [
+          { flag: 'vesperRouteSeen', value: true },
+          { flag: 'vesperRouteComplete', value: true },
+        ],
         next: 'close',
       },
       close: {

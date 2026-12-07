@@ -116,7 +116,9 @@ export class NarrativeDirector {
       if (target.role === 'cameo' && F('lumaLightsComplete')) return 'luma_home100_lights';
     }
     if (target.id === 'vesper') {
-      if (target.role === 'cameo' && F('vesperRouteComplete') && !F('vesperRouteSeen')) return 'vesper_route_return';
+      // NP02.1: selection by QUEST PROGRESS, not the completion flag (which
+      // only the return dialogue itself writes — requiring it first was circular).
+      if (target.role === 'cameo' && !F('vesperRouteSeen') && questProgress(this.story, 'vesperRoute').complete) return 'vesper_route_return';
       if (target.role === 'cameo' && F('vesperRouteComplete')) return 'vesper_home100_route';
     }
     return null;

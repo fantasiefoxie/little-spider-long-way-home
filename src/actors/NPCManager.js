@@ -188,13 +188,27 @@ export class NPCManager {
     });
   }
 
-  update(dt, t, playerPos) {
+  /**
+   * @param {object} [opts]
+   * @param {boolean} [opts.actionsFrozen] — dialogue/pause: follow/goto/glide
+   *   movement stops (idle part-animation continues); resume is jump-free
+   *   because actions integrate from current positions each frame.
+   * @param {Set<string>|string[]} [opts.cutsceneOwnedIds] — actor ids whose
+   *   group transform is owned by the CutsceneDirector: no idle positioning,
+   *   hover sway or body-yaw writes for them (part animations still run).
+   */
+  update(dt, t, playerPos, opts = {}) {
     const delta = (typeof dt === 'number' && dt > 0) ? dt : 0;
     this._clock += delta;
     const now = (typeof t === 'number' && Number.isFinite(t)) ? t : this._clock;
     const player = _xyz(playerPos);
+    const frozen = !!opts.actionsFrozen;
+    const ownedIds = opts.cutsceneOwnedIds
+      ? (opts.cutsceneOwnedIds instanceof Set ? opts.cutsceneOwnedIds : new Set(opts.cutsceneOwnedIds))
+      : null;
 
     for (const rec of this.actors) {
+      const owned = ownedIds ? ownedIds.has(rec.id) : false;
       const { group, parts, kind } = rec;
       let swayZ = 0;
 
@@ -210,13 +224,17 @@ export class NPCManager {
       }
 
       // ---------- placement (glide/action overrides idle positioning) ----------
-      if (rec.glide) {
-        this._stepGlide(rec, delta);
+      // Frozen (dialogue) or cutscene-owned actors hold their transform:
+      // no movement writes, no idle repositioning — parts still animate below.
+      if (owned) {
+        // CutsceneDirector owns this actor's transform this frame.
+      } else if (rec.glide) {
+        if (!frozen) this._stepGlide(rec, delta);
       } else if (rec.action && rec.action.mode === 'follow') {
-        this._stepFollow(rec, delta, player);
+        if (!frozen) this._stepFollow(rec, delta, player);
       } else if (rec.action && rec.action.mode === 'goto') {
-        this._stepGoto(rec, delta);
-      } else if (kind === 'luma') {
+        if (!frozen) this._stepGoto(rec, delta);
+      } else if (!frozen && kind === 'luma') {
         // Slow orbit drift around the anchor + gentle hover bob.
         const a = now * 0.5;
         group.position.set(
@@ -234,7 +252,7 @@ export class NPCManager {
           if (d < 4) desiredYaw = Math.atan2(player.x - group.position.x, player.z - group.position.z);
         }
         group.rotation.y = _dampAngle(group.rotation.y, desiredYaw, 3, delta);
-      } else if (kind === 'vesper' || kind === 'scout') {
+      } else if (!frozen && (kind === 'vesper' || kind === 'scout')) {
         // Hover sway around the anchor.
         group.position.set(
           rec.anchor.x + Math.sin(now * 0.6 + rec.phase) * 0.18,
@@ -253,12 +271,12 @@ export class NPCManager {
       }
       // Ground kinds (moss, bramble) keep their placed/glided position.
 
-      group.rotation.z = rec.baseRollZ + swayZ;
+      if (!owned) group.rotation.z = rec.baseRollZ + swayZ;
 
       // Look target: flyers turn body yaw toward it (moss turns its head
       // below, matching the existing face-player split). A look target
       // overrides the idle/movement facing computed above.
-      if (rec.lookTarget && (kind === 'luma' || kind === 'vesper' || kind === 'scout')) {
+      if (!owned && rec.lookTarget && (kind === 'luma' || kind === 'vesper' || kind === 'scout')) {
         const ldx = rec.lookTarget.x - group.position.x;
         const ldz = rec.lookTarget.z - group.position.z;
         if (Math.hypot(ldx, ldz) > 1e-4) {
