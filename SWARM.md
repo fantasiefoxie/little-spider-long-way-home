@@ -241,6 +241,13 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **What was genuinely observed:** normal-load player surface on stages 1/13 (HUD, controls line, readable forest floor from spawn) via screenshots; baseline integrity 83/83 + build verified. No gameplay code changed.
 - **Deliverables:** `docs/HP01_*.md` ×5 (report, issue register HP01-001 evaluation-blocker, control/readability audit, matrix, next-milestone rec). Recommendation: accept WD10 as mechanically verified only; run HP02 staffed human playtest (real keyboard/mouse + pointer lock) before any balance/teaching changes.
 
+## HP02 — Playtest Infrastructure (branch `hp02-playtest-infrastructure`, base `2658144`, no gameplay changes)
+
+- **Diagnosis**: HP01 keyboard failure = agent `press` emits code-less tap events (`code:""`) while game handlers check `e.code`; pointer-lock failure = embedded in-app browser document unfocused/no transient activation (`WrongDocumentError`). Game code was never at fault.
+- **Infrastructure**: `scripts/playtest.mjs` (`npm run playtest` headed human launch / `playtest:verify` headless checks) — system Chrome + CDP trusted input proven end-to-end: sustained W move ✓, jump ✓, pointer lock ✓ (bringToFront + trusted click), mouse aim ✓, web attach ✓, wheel reel −1.6/tick exact. Fresh temp profile per session (auto-deleted in verify mode); dev server auto-reuse/start. Headless shot-press timing is flaky (~7/10 all-true post-hardening; exit code reports honestly — verifier round 1 caught the original 2/4 presentation + dead cleanup code, both fixed).
+- **Protocol/recording docs**: `docs/HP02_*.md` ×6 (diagnostic, environment, 45–90min protocol A–G, recording guide, verification matrix, final delivery). Decision: **READY WITH KNOWN LIMITATIONS** (physical click + OBS recording await the human session).
+- **Integrity**: 83/83 tests retained, build passes, zero `src/` diff vs WD10. Started-by-script server path verified via `PLAYTEST_PORT` (node-spawned Vite tree terminated via `taskkill /T`; port down post-run; verifier round 2 PASS on fixes).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
