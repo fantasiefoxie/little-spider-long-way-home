@@ -498,7 +498,7 @@ export class WorldBuilder {
         const geo = jitterByPosition(new THREE.IcosahedronGeometry(1, 1), 0.17, rand);
         const rock = new THREE.Mesh(geo, stdMat(0x8a8d84, { roughness: 0.95, flatShading: true }));
         rock.scale.set(sx / 2, sy / 2, sz / 2);
-        rock.rotation.y = rand() * Math.PI;
+        rock.rotation.y = 0; // orientation comes from the platform group rotY (matches ellipsoid yaw)
         rock.castShadow = rock.receiveShadow = true;
         g.add(rock);
         const cap = blobMesh(moss, rand, 0.08, 14, 10);
@@ -562,7 +562,7 @@ export class WorldBuilder {
         jitterByPosition(geo, 0.02, rand);
         const leaf = new THREE.Mesh(geo, leafMat());
         leaf.scale.set(sx / 2, sy / 2, sz / 2);
-        leaf.rotation.y = rand() * 0.6 - 0.3;
+        leaf.rotation.y = 0; // group rotY orients the leaf; ellipsoid yaw matches
         leaf.castShadow = leaf.receiveShadow = true;
         g.add(leaf);
         const vein = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, Math.max(sx, sz) * 0.92, 6), stdMat(0xbfe08a, { roughness: 0.8 }));
@@ -604,7 +604,7 @@ export class WorldBuilder {
         const geo = jitterByPosition(new THREE.SphereGeometry(1, 20, 14), 0.06, rand);
         const stone = new THREE.Mesh(geo, stoneMat());
         stone.scale.set(sx / 2, sy / 2, sz / 2);
-        stone.rotation.y = rand() * Math.PI;
+        stone.rotation.y = 0; // group rotY orients the stone; ellipsoid yaw matches
         stone.castShadow = stone.receiveShadow = true;
         g.add(stone);
         const cap = blobMesh(moss, rand, 0.12, 12, 8);
@@ -1980,6 +1980,9 @@ export class WorldBuilder {
     for (const c of this._mushroomCaps) unfreeze(c.mesh);
     for (const cp of this._checkpointsAnim) unfreeze(cp.entry && cp.entry.mesh);
     for (const bf of this._butterflies) unfreeze(bf.group);
+    // Moving platforms must stay live: Game animates their group position
+    // every fixed step, so their matrices cannot be frozen (QP03 Phase 0).
+    platforms.forEach((p, i) => { if (p.moving) unfreeze(platformGroups[i]); });
     unfreeze(this._flowerGroup);
     unfreeze(this._goalHead);
     if (this._human) unfreeze(this._human.group);

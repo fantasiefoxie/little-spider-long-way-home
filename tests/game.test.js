@@ -385,6 +385,62 @@ describe('All-100 stage validation (QP02 patterns)', () => {
   });
 });
 
+describe('QP03 Phase 0 — moving platform synchronisation', () => {
+  it('rendered matrix, collider and shape stay in sync when a platform moves', async () => {
+    const { Game } = await import('../src/game/Game.js');
+    const group = new THREE2.Group();
+    group.position.set(3, 4, -10);
+    group.matrixAutoUpdate = false; // simulate the static-freeze optimisation
+    const radii = new THREE2.Vector3(2, 0.5, 1.5);
+    const [col] = [makeEllipsoidCol()];
+    function makeEllipsoidCol() {
+      const c = {
+        min: new THREE2.Vector3(1, 3.5, -11.5), max: new THREE2.Vector3(5, 4.5, -8.5),
+        kind: 'solid', shape: colShape(),
+      };
+      return c;
+    }
+    function colShape() {
+      return { type: 'ellipsoid', center: new THREE2.Vector3(3, 4, -10), radii: radii.clone(), yaw: 0, cosY: 1, sinY: 0 };
+    }
+    const collider = new THREE2.Box3(col.min, col.max);
+    collider.shape = col.shape;
+    const entry = {
+      group, collider,
+      base: group.position.clone(),
+      axis: new THREE2.Vector3(1, 0, 0), amplitude: 2, speed: 0.8, phase: 0.5,
+      delta: new THREE2.Vector3(),
+    };
+    const fake = Object.create(Game.prototype);
+    fake.runtime = { movingPlatforms: [entry] };
+    fake._simTime = 1.25;
+    const before = group.position.clone();
+    fake._updateMovingPlatforms();
+    const moved = group.position.clone().sub(before);
+    expect(Math.abs(moved.x)).toBeGreaterThan(0.1);
+    // Rendered transform: local matrix translation must equal the new position
+    // even though matrixAutoUpdate is off (Game calls updateMatrix explicitly).
+    expect(group.matrix.elements[12]).toBeCloseTo(group.position.x, 6);
+    expect(group.matrix.elements[14]).toBeCloseTo(group.position.z, 6);
+    // Collider bounds + shape centre shifted by the same delta.
+    expect(collider.min.x).toBeCloseTo(1 + moved.x, 6);
+    expect(collider.max.x).toBeCloseTo(5 + moved.x, 6);
+    expect(collider.shape.center.x).toBeCloseTo(3 + moved.x, 6);
+    expect(entry.delta.x).toBeCloseTo(moved.x, 6);
+  });
+
+  it('yawed ellipsoid surface rotates with the platform (no axis-aligned cheat)', () => {
+    // Long in local X, yawed 90°: the long axis must now run along world Z.
+    const p = { position: [0, 2, 0], size: [6, 0.8, 2], kind: 'rock', rotY: Math.PI / 2 };
+    const [c] = platformColliders(p);
+    expect(c.shape.yaw).toBeCloseTo(Math.PI / 2);
+    // Along world Z (the yawed long axis) surface exists far out; along X it ends early.
+    expect(surfaceHeightAt(c, 0, 2.5)).not.toBeNull();
+    expect(surfaceHeightAt(c, 2.5, 0)).toBeNull();
+    expect(surfaceHeightAt(c, 0, 2.9)).toBeCloseTo(2.1, 1); // near rim along long axis: low but present
+  });
+});
+
 describe('Save validation', () => {
   it('unlocks monotonically and counts dew without duplicates', () => {
     const store = new Map();

@@ -27,8 +27,11 @@ function boxCollider(cx, cy, cz, hx, hy, hz, kind = 'solid', extra = null) {
   };
 }
 
-export function makeEllipsoidCollider(center, radii, kind = 'solid', strength = undefined) {
-  const shape = { type: 'ellipsoid', center: center.clone(), radii: radii.clone() };
+export function makeEllipsoidCollider(center, radii, kind = 'solid', strength = undefined, yaw = 0) {
+  const shape = {
+    type: 'ellipsoid', center: center.clone(), radii: radii.clone(),
+    yaw, cosY: Math.cos(yaw), sinY: Math.sin(yaw),
+  };
   const c = {
     min: new THREE.Vector3(center.x - radii.x, center.y - radii.y, center.z - radii.z),
     max: new THREE.Vector3(center.x + radii.x, center.y + radii.y, center.z + radii.z),
@@ -76,6 +79,7 @@ export function platformColliders(p) {
       const cap = makeEllipsoidCollider(
         new THREE.Vector3(px, capBaseY, pz),
         new THREE.Vector3(sx / 2, sy * 0.38, sz / 2),
+        'solid', undefined, rotY,
       );
       return [stem, cap];
     }
@@ -83,9 +87,12 @@ export function platformColliders(p) {
     case 'stone':
     case 'leaf':
     default: {
+      // Yaw-aware: collision ellipsoid rotates with the platform group (rotY),
+      // matching the mesh once its random local spin is removed (QP03 Phase 0).
       return [makeEllipsoidCollider(
         new THREE.Vector3(px, py, pz),
         new THREE.Vector3(sx / 2, sy / 2, sz / 2),
+        'solid', undefined, rotY,
       )];
     }
     case 'plank':
@@ -109,8 +116,14 @@ export function surfaceHeightAt(box, x, z) {
     return (x >= box.min.x && x <= box.max.x && z >= box.min.z && z <= box.max.z) ? box.max.y : null;
   }
   if (shape.type === 'ellipsoid') {
-    const dx = (x - shape.center.x) / shape.radii.x;
-    const dz = (z - shape.center.z) / shape.radii.z;
+    // Rotate the sample into the ellipsoid's yawed local frame.
+    const wx = x - shape.center.x;
+    const wz = z - shape.center.z;
+    const cosY = shape.cosY ?? 1, sinY = shape.sinY ?? 0;
+    const lx = wx * cosY - wz * sinY;
+    const lz = wx * sinY + wz * cosY;
+    const dx = lx / shape.radii.x;
+    const dz = lz / shape.radii.z;
     const q = dx * dx + dz * dz;
     if (q > 1) return null;
     return shape.center.y + shape.radii.y * Math.sqrt(1 - q);
@@ -137,7 +150,10 @@ export function surfaceHeightAt(box, x, z) {
 export function cloneShape(shape) {
   if (!shape) return undefined;
   if (shape.type === 'ellipsoid') {
-    return { type: 'ellipsoid', center: shape.center.clone(), radii: shape.radii.clone() };
+    return {
+      type: 'ellipsoid', center: shape.center.clone(), radii: shape.radii.clone(),
+      yaw: shape.yaw || 0, cosY: shape.cosY ?? 1, sinY: shape.sinY ?? 0,
+    };
   }
   if (shape.type === 'cylinder') {
     return { type: 'cylinder', a: shape.a.clone(), b: shape.b.clone(), ra: shape.ra, rb: shape.rb };

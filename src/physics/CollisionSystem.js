@@ -118,26 +118,33 @@ function _resolveCylinder(shape, center, position) {
   return true;
 }
 
-/** Sphere vs ellipsoid (unit-sphere mapping + gradient normal). */
+/**
+ * Sphere vs yawed ellipsoid (unit-sphere mapping + gradient normal).
+ * The shape's local frame is rotated by `yaw` about Y (matching the
+ * platform group rotation); all math happens in that frame and the
+ * resulting normal is rotated back to world space.
+ */
 function _resolveEllipsoid(shape, center, position) {
   const c = shape.center;
   const r = shape.radii;
-  _u.set((center.x - c.x) / r.x, (center.y - c.y) / r.y, (center.z - c.z) / r.z);
+  const cosY = shape.cosY ?? 1, sinY = shape.sinY ?? 0;
+  // World offset -> ellipsoid local frame (rotate by -yaw).
+  const wx = center.x - c.x, wy = center.y - c.y, wz = center.z - c.z;
+  const lx = wx * cosY - wz * sinY;
+  const lz = wx * sinY + wz * cosY;
+  _u.set(lx / r.x, wy / r.y, lz / r.z);
   const L = _u.length();
   if (L < 1e-6) return false;
-  // Surface point in the sphere-centre direction (unit-sphere map).
-  _surf.set(
-    c.x + (_u.x / L) * r.x,
-    c.y + (_u.y / L) * r.y,
-    c.z + (_u.z / L) * r.z,
-  );
-  // Gradient normal ∝ (dx/rx², dy/ry², dz/rz²).
-  _delta.set(
-    (center.x - c.x) / (r.x * r.x),
-    (center.y - c.y) / (r.y * r.y),
-    (center.z - c.z) / (r.z * r.z),
-  );
+  // Surface point in local frame, then rotate back to world.
+  const sx = (_u.x / L) * r.x, sy = (_u.y / L) * r.y, sz = (_u.z / L) * r.z;
+  _surf.set(c.x + sx * cosY + sz * sinY, c.y + sy, c.z - sx * sinY + sz * cosY);
+  // Gradient normal in local frame -> world.
+  _delta.set(lx / (r.x * r.x), wy / (r.y * r.y), lz / (r.z * r.z));
   if (_delta.lengthSq() < 1e-8) _delta.set(0, 1, 0);
+  _delta.normalize();
+  const gx = _delta.x, gz = _delta.z;
+  _delta.x = gx * cosY + gz * sinY;
+  _delta.z = -gx * sinY + gz * cosY;
   _delta.normalize();
   if (L >= 1) {
     const d = _centerDistTo(_surf);

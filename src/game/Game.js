@@ -1130,6 +1130,7 @@ export class Game {
       _mpTarget.copy(m.base).addScaledVector(m.axis, off);
       m.delta.copy(_mpTarget).sub(m.group.position);
       m.group.position.copy(_mpTarget);
+      m.group.updateMatrix(); // platform groups may have frozen matrices (static optimisation) — refresh local matrix explicitly
       m.collider.min.add(m.delta);
       m.collider.max.add(m.delta);
       shiftShape(m.collider.shape, m.delta);
