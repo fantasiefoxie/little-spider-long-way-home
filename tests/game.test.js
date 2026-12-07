@@ -7,7 +7,7 @@ import { SpiderController } from '../src/player/SpiderController.js';
 import { platformColliders, surfaceHeightAt, adjustBouncePadHeights } from '../src/physics/PlatformShapes.js';
 import { groundHeightAt } from '../src/physics/CollisionSystem.js';
 import { ThirdPersonCamera } from '../src/camera/ThirdPersonCamera.js';
-import { defaultSave, recordComplete, totalDew } from '../src/game/GameState.js';
+import { defaultSave, recordComplete, totalDew, sanitizeSave, loadSave } from '../src/game/GameState.js';
 import * as THREE2 from 'three';
 
 describe('LevelData — 100 stages, data-driven', () => {
@@ -566,6 +566,72 @@ describe('QP04 Phase 0.2 — bounce-pad occupancy', () => {
   });
 });
 
+describe('QP04 traversal validator — all 100 stages reachable under the movement model', () => {
+  // Movement model: run speed 9 u/s (between walk 6.4 and boost 10.2),
+  // jump velocity 10.8, gravity 24 (SpiderController constants).
+  const JUMP_V = 10.8, GRAV = 24, RUN = 9.0;
+  const jumpRange = (dh) => {
+    const disc = JUMP_V * JUMP_V - 2 * GRAV * dh;
+    return disc < 0 ? 0 : RUN * ((JUMP_V + Math.sqrt(disc)) / GRAV);
+  };
+  const surfTop = (p) => {
+    let best = null;
+    for (const c of platformColliders(p)) {
+      const y = surfaceHeightAt(c, p.position[0], p.position[2]);
+      if (y !== null && (best === null || y > best)) best = y;
+    }
+    return best ?? (p.position[1] + p.size[1] / 2);
+  };
+  const edgePoint = (fromP, toP) => [
+    Math.max(fromP.position[0] - fromP.size[0] / 2, Math.min(fromP.position[0] + fromP.size[0] / 2, toP.position[0])),
+    Math.max(fromP.position[2] - fromP.size[2] / 2, Math.min(fromP.position[2] + fromP.size[2] / 2, toP.position[2])),
+  ];
+  const d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+  it('every main-chain transition is jumpable or swingable with a usable anchor', () => {
+    const unreachable = [];
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const main = s.platforms.filter((p) => !p.optional);
+      for (let i = 0; i < main.length - 1; i++) {
+        const a = main[i], b = main[i + 1];
+        const topA = surfTop(a), topB = surfTop(b);
+        const gapZ = Math.max(0, Math.abs(a.position[2] - b.position[2]) - a.size[2] / 2 - b.size[2] / 2);
+        const gapX = Math.max(0, Math.abs(a.position[0] - b.position[0]) - a.size[0] / 2 - b.size[0] / 2);
+        const gap = Math.hypot(gapZ, gapX);
+        if (gap <= jumpRange(topB - topA) - 0.3) continue;
+        const [tx, tz] = edgePoint(a, b);
+        const [lx, lz] = edgePoint(b, a);
+        const usable = s.anchors.some((an) =>
+          an.position[1] > Math.max(topA, topB) + 2.5 &&
+          d3(an.position, [tx, topA, tz]) <= 30 &&
+          d3(an.position, [lx, topB, lz]) <= 32 &&
+          an.position[2] <= a.position[2] + 5 && an.position[2] >= b.position[2] - 5);
+        if (!usable) unreachable.push(`stage ${id} gap ${i} (${gap.toFixed(1)}u)`);
+      }
+    }
+    expect(unreachable).toEqual([]);
+  });
+
+  it('checkpoint spacing stays humane (≤7 platforms between respawns)', () => {
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const main = s.platforms.filter((p) => !p.optional);
+      const idxs = new Set();
+      for (const cp of s.checkpoints) {
+        main.forEach((p, i) => {
+          if (Math.abs(cp.position[0] - p.position[0]) <= p.size[0] / 2 + 0.6 &&
+              Math.abs(cp.position[2] - p.position[2]) <= p.size[2] / 2 + 0.6) idxs.add(i);
+        });
+      }
+      let last = 0, maxRun = 0;
+      for (const i of [...idxs].sort((x, y) => x - y)) { maxRun = Math.max(maxRun, i - last); last = i; }
+      maxRun = Math.max(maxRun, main.length - 1 - last);
+      expect(maxRun, `stage ${id}`).toBeLessThanOrEqual(7);
+    }
+  });
+});
+
 describe('Save validation', () => {
   it('unlocks monotonically and counts dew without duplicates', () => {
     const store = new Map();
@@ -584,5 +650,40 @@ describe('Save validation', () => {
     expect(totalDew(save)).toBe(4);
     recordComplete(save, 100, []);
     expect(save.unlockedStage).toBe(100);
+  });
+
+  it('sanitizes corrupted and partial saves field-by-field', () => {
+    const junk = sanitizeSave({
+      unlockedStage: 9999, lastStage: 'x', completed: [3, 'bad', 3, 250, -1],
+      dew: { 5: [0, 2, 2, 'x', 99], 999: [1], bad: 'nope' },
+      checkpoints: { 7: 2, 8: 999, 0: 1 }, hints: ['move', 42, '', 'aim'],
+      muted: 'yes', quality: 'ultra', sensitivity: 99, reducedMotion: 1,
+    });
+    expect(junk.unlockedStage).toBe(100); // clamped (and self-healed above max completed anyway)
+    expect(junk.lastStage).toBeGreaterThanOrEqual(1);
+    expect(junk.completed).toEqual([3]); // deduped, junk dropped
+    expect(junk.dew[5]).toEqual([0, 2]); // out-of-range indices dropped, not clamped into existence
+    expect(junk.checkpoints).toEqual({ 7: 2 });
+    expect(junk.hints).toEqual(['move', 'aim']);
+    expect(junk.muted).toBe(false);
+    expect(junk.quality).toBe('high');
+    expect(junk.sensitivity).toBe(2);
+    expect(junk.reducedMotion).toBe(false);
+    expect(sanitizeSave(null).unlockedStage).toBe(1);
+    expect(sanitizeSave('garbage').completed).toEqual([]);
+    expect(sanitizeSave([1, 2, 3]).unlockedStage).toBe(1);
+  });
+
+  it('loadSave survives unparseable stored JSON and throwing storage', () => {
+    const store = new Map([['little-spider-save-v1', '{not json!!']]);
+    globalThis.localStorage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: () => { throw new Error('quota'); },
+      removeItem: (k) => store.delete(k),
+    };
+    const save = loadSave();
+    expect(save.unlockedStage).toBe(1);
+    expect(() => recordComplete(save, 1, [0])).not.toThrow(); // writeSave swallows
+    expect(save.completed).toEqual([1]); // in-memory progress still tracked
   });
 });

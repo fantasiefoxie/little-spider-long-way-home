@@ -22,6 +22,10 @@ function createButton(className, text, ariaLabel) {
   const button = createElement('button', className, text);
   button.type = 'button';
   if (ariaLabel) button.setAttribute('aria-label', ariaLabel);
+  // Blur after click so Space cannot re-trigger a focused button during gameplay.
+  button.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+  });
   return button;
 }
 
@@ -39,6 +43,7 @@ export class UI {
   constructor(callbacks = {}) {
     this.callbacks = callbacks || {};
     this._muted = false;
+    this._reducedMotion = false;
     this._lastSave = null;
     this._toastTimer = null;
     this._lastSensitivitySent = null;
@@ -52,10 +57,24 @@ export class UI {
       document.body.appendChild(this._root);
     }
 
+    const loadingElement = document.getElementById('loading');
+    if (loadingElement) {
+      loadingElement.setAttribute('role', 'status');
+      loadingElement.setAttribute('aria-live', 'polite');
+    }
+
     const toggleMuted = () => {
       const next = !this._muted;
       this.setMuted(next);
       if (typeof this.callbacks.onSetMuted === 'function') this.callbacks.onSetMuted(next);
+    };
+
+    const toggleReducedMotion = () => {
+      const next = !this._reducedMotion;
+      this.setReducedMotion(next);
+      if (typeof this.callbacks.onSetReducedMotion === 'function') {
+        this.callbacks.onSetReducedMotion(next);
+      }
     };
 
     const sendSensitivity = (value) => {
@@ -118,6 +137,15 @@ export class UI {
     this._titleSoundButton.addEventListener('click', toggleMuted);
     soundRow.appendChild(this._titleSoundButton);
 
+    const reducedMotionRow = createElement('div', 'settings-row reduced-motion-row');
+    this._titleReducedMotionButton = createButton(
+      'btn btn-small settings-toggle',
+      'Reduced motion: Off',
+      'Toggle reduced motion'
+    );
+    this._titleReducedMotionButton.addEventListener('click', toggleReducedMotion);
+    reducedMotionRow.appendChild(this._titleReducedMotionButton);
+
     const qualityRow = createElement('div', 'settings-row');
     const qualityLabel = createElement('label', 'settings-label', 'Quality');
     qualityLabel.htmlFor = 'ui-quality-select';
@@ -165,6 +193,7 @@ export class UI {
 
     settingsPanel.appendChild(settingsTitle);
     settingsPanel.appendChild(soundRow);
+    settingsPanel.appendChild(reducedMotionRow);
     settingsPanel.appendChild(qualityRow);
     settingsPanel.appendChild(sensitivityRow);
 
@@ -188,10 +217,11 @@ export class UI {
     this._hud.setAttribute('aria-label', 'Heads-up display');
 
     this._hudStagePill = createElement('div', 'hud-pill hud-stage', 'Stage 1/100');
-    this._hudStagePill.setAttribute('aria-live', 'polite');
+    this._hudStagePill.setAttribute('aria-live', 'off');
 
     const hudTopRight = createElement('div', 'hud-top-right');
     this._hudDewPill = createElement('div', 'hud-pill hud-dew');
+    this._hudDewPill.setAttribute('aria-live', 'off');
     this._hudDewTotal = createElement('span', 'hud-dew-total', '💧 0');
     this._hudDewStage = createElement('span', 'hud-dew-stage hidden', '0/0');
     this._hudDewPill.appendChild(this._hudDewTotal);
@@ -256,12 +286,19 @@ export class UI {
     });
     this._pauseSoundButton = createButton('btn btn-small', 'Sound: On', 'Toggle sound');
     this._pauseSoundButton.addEventListener('click', toggleMuted);
+    this._pauseReducedMotionButton = createButton(
+      'btn btn-small',
+      'Reduced motion: Off',
+      'Toggle reduced motion'
+    );
+    this._pauseReducedMotionButton.addEventListener('click', toggleReducedMotion);
 
     pauseActions.appendChild(resumeButton);
     pauseActions.appendChild(restartButton);
     pauseActions.appendChild(pauseLevelsButton);
     pauseActions.appendChild(pauseTitleButton);
     pauseActions.appendChild(this._pauseSoundButton);
+    pauseActions.appendChild(this._pauseReducedMotionButton);
 
     pausePanel.appendChild(pauseTitle);
     pausePanel.appendChild(pauseSub);
@@ -348,6 +385,7 @@ export class UI {
     this._root.appendChild(this._toastArea);
 
     this.setMuted(false);
+    this.setReducedMotion(false);
   }
 
   showTitle(save) {
@@ -355,6 +393,8 @@ export class UI {
     this._lastSave = data;
 
     if (data && typeof data.muted === 'boolean') this.setMuted(data.muted);
+
+    this.setReducedMotion(Boolean(data && data.reducedMotion));
 
     if (data && (data.quality === 'high' || data.quality === 'medium' || data.quality === 'low')) {
       this._qualitySelect.value = data.quality;
@@ -470,7 +510,9 @@ export class UI {
     }, 3400);
   }
 
-  showPause() {
+  showPause(save) {
+    const data = save !== undefined && save !== null ? save : this._lastSave;
+    if (data) this.setReducedMotion(Boolean(data.reducedMotion));
     this._pauseOverlay.classList.remove('hidden');
   }
 
@@ -586,6 +628,15 @@ export class UI {
     this._hudMuteButton.textContent = this._muted ? '🔇' : '🔊';
     this._hudMuteButton.setAttribute('aria-label', this._muted ? 'Unmute sound' : 'Mute sound');
     this._hudMuteButton.setAttribute('aria-pressed', String(this._muted));
+  }
+
+  setReducedMotion(reducedMotion) {
+    this._reducedMotion = Boolean(reducedMotion);
+    const motionText = this._reducedMotion ? 'Reduced motion: On' : 'Reduced motion: Off';
+    this._titleReducedMotionButton.textContent = motionText;
+    this._titleReducedMotionButton.setAttribute('aria-pressed', String(this._reducedMotion));
+    this._pauseReducedMotionButton.textContent = motionText;
+    this._pauseReducedMotionButton.setAttribute('aria-pressed', String(this._reducedMotion));
   }
 
   promptInteraction(text) {
