@@ -31,6 +31,13 @@ is saved in `localStorage` and survives refreshes.
 | **E** | Read the little carved signs |
 | **Esc / P** | Pause |
 
+Settings (title screen / pause) include sound, graphics quality, camera
+sensitivity, and a **Reduced motion** toggle that disables camera shake,
+hit-stop, speed streaks and pulsing effects. If pointer lock is unavailable,
+hold Left Mouse and move to look around instead. Progress — including your
+furthest checkpoint in the current stage — is saved automatically, so
+refreshing mid-stage resumes where you left off.
+
 ## The journey — 10 regions × 10 stages
 
 1. **The Garden Edge** — learn to walk, jump and swing.
