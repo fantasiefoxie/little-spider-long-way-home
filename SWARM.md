@@ -184,6 +184,14 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Activation rule** (documented): objectives are early discoveries gated on meeting the ally; offer/accept dialogues gate *return* conversations.
 - **Verifier: PASS** (60/60 tests; live dual-scout stages, light→anchor attach, vesper return flow, finale variants). Cameo/goal corridor guard added post-verification (finale no longer pre-empts Vesper's return dialogue; cameo offset widened) and live-checked.
 
+## Narrative Pass 03 (branch `narrative-pass-03`, base `630aec7`)
+
+- **Audit-first**: full data recomputation (trees/nodes/flags/placements/quests/memories) + 100-stage continuity matrix generated from live StoryData/LevelData. Deliverables: `docs/NARRATIVE_PASS_03_{BASELINE_AUDIT,CONTINUITY_MATRIX,COMPANION_AUDIT,QUEST_INTEGRITY_REPORT,PACING_AND_DISCOVERY_REPORT,IMPLEMENTATION_PLAN,VERIFICATION_REPORT}.md` + NP02 report addendum.
+- **P0 fixes**: stage-35 bramble moved off goal platform (platform 6→2; was silently suppressed by near-goal spawn guard every load); six dead flags eliminated (consumers wired in NarrativeDirector variants, Game finale lines, `the_storm` memory; one dead write removed).
+- **P1/P2 (data-only)**: Moss cameos at stages 30/40 (friend variant by `mossFriend`), Vesper watch cameo at 89 closing her 46→74 gap, signpost re-offer variant, Luma guide-hint variant at 85 cameo, `the_storm` opening memory. No new systems, flags additive/back-compatible, no save migration.
+- **Tests**: 64/64 (4 new NP03 invariants: no dead flags, every tree reachable, memory conditions satisfiable, enemy placements >3u from start/goal). Build passes. Live-verified 30/35/40/89 beats.
+- **Verifier: PASS** (independent data recomputation vs `630aec7`, live dead-flag consumers, protected-system spot checks: terminal nodes, dual scouts, light anchors, silk restore, finale variants, locking, corrupt boot).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

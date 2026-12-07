@@ -862,6 +862,8 @@ export class Game {
     lines.push([2.7, 'moss', 'Told you the paths come back. Mostly.']);
     if (this.director.flag('mossMapComplete')) lines.push([3.4, 'moss', '(he unrolls the repaired map with great ceremony)']);
     if (this.director.flag('vesperRouteComplete')) lines.push([4.1, 'vesper', 'The nursery line holds. All the way home.']);
+    else if (this.director.flag('vesperShownIntent')) lines.push([4.15, 'vesper', 'You showed me your silk, open-palmed. I have not forgotten.']);
+    else if (this.director.flag('vesperConfronted')) lines.push([4.2, 'vesper', '…So this is what you were hurrying to. I watched you dodge my scouts. Go on, then. Home.']);
     else lines.push([4.2, 'vesper', '…So this is what you were hurrying to. Go on, then. Home.']);
     this._finaleLines = lines;
     this.ui.toast('Almost home…', 'Someone is waiting on the porch.');

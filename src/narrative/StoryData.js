@@ -70,8 +70,11 @@ export const PLACEMENTS = {
   31: [{ kind: 'bramble', id: 'bramble', platform: 3, offset: [0, 0, 0] }],
   35: [
     { kind: 'moss', id: 'moss', platform: 4, offset: [0, 0, 0], role: 'stranded' },
-    { kind: 'bramble', id: 'bramble', platform: 6, offset: [0, 0, 0] },
+    { kind: 'bramble', id: 'bramble', platform: 2, offset: [0, 0, 0] },
   ],
+  30: [{ kind: 'moss', id: 'moss', platform: 2, offset: [0, 0, 0], role: 'deepforest' }],
+  40: [{ kind: 'moss', id: 'moss', platform: 1, offset: [0, 0, 0], role: 'fallenfarewell' }],
+  89: [{ kind: 'vesper', id: 'vesper', platform: 3, offset: [0, 3.4, 0], role: 'watch' }],
   44: [
     { kind: 'moss', id: 'moss', platform: 1, offset: [0, 0, 0], role: 'streamlands' },
     { kind: 'scout', id: 'scout', platform: 5, offset: [0, 3.5, 0] },
@@ -142,6 +145,9 @@ export const NPC_DIALOGUES = {
   'vesper:nest': 'vesper_nest45',
   'vesper:confront': 'vesper_confront75',
   'vesper:reconcile': 'vesper_reconcile90',
+  'vesper:watch': 'vesper_watch89',
+  'moss:deepforest': 'moss_deep30',
+  'moss:fallenfarewell': 'moss_fallen40',
 };
 
 // Stage-entry events: cutscene/dialogue fired (once, unless repeatable) on first entry.
@@ -273,7 +279,6 @@ export const DIALOGUES = {
       start: {
         speaker: 'moss',
         text: 'Streamlands. Mind the water — it’s faster than it looks, and less apologetic.',
-        effects: [{ flag: 'mossStreamlands', value: true }],
         next: 'wasps',
       },
       wasps: {
@@ -764,6 +769,77 @@ export const DIALOGUES = {
       },
     },
   },
+
+  // ---- NP03 continuity additions (manager-authored) ----
+  moss_deep30: {
+    id: 'moss_deep30',
+    chapter: 3,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'Deep Forest. Scouts above, roots below, and my map says — optimistic, for once — "through".',
+        next: 'close',
+      },
+      close: {
+        speaker: 'moss',
+        text: 'Keep to the high threads, little one. I’ll be slow below. We’ll meet where the ground opens up.',
+        end: true,
+      },
+    },
+  },
+  moss_fallen40: {
+    id: 'moss_fallen40',
+    chapter: 4,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'Fallen Woods behind us, stream ahead. You swing. I walk. It has worked so far, against several predictions.',
+        next: 'close',
+      },
+      close: {
+        speaker: 'spider',
+        text: '(she touches the nearest timber twice — tap, tap — the way you pat a friend’s shoulder)',
+        end: true,
+      },
+    },
+  },
+  moss_friend40: {
+    id: 'moss_friend40',
+    chapter: 4,
+    nodes: {
+      start: {
+        speaker: 'moss',
+        text: 'Still telling people I only came along for the route? …Tell them the route had excellent company.',
+        next: 'close',
+      },
+      close: {
+        speaker: 'spider',
+        text: '(she bumps her head-case gently against his — the spider equivalent of a grin)',
+        end: true,
+      },
+    },
+  },
+  vesper_watch89: {
+    id: 'vesper_watch89',
+    chapter: 9,
+    nodes: {
+      start: {
+        speaker: 'vesper',
+        text: 'You walk my airspace like you built it.',
+        next: 'middle',
+      },
+      middle: {
+        speaker: 'vesper',
+        text: '…The nursery line nearly holds. Nearly. One more stretch of silk and it would.',
+        next: 'close',
+      },
+      close: {
+        speaker: 'spider',
+        text: '(she looks at the torn route, then at Vesper — an offer, held still and clear)',
+        end: true,
+      },
+    },
+  },
 };
 
 // Cutscenes — beats schema above. 'opening' is fully authored (vertical slice);
@@ -1075,6 +1151,7 @@ export const QUESTS = {
 // Forest Memories collection entries. Unlock condition: a story flag, a
 // completed dialogue, or a seen cutscene (checked by Game._checkMemories).
 export const MEMORIES = [
+  { id: 'the_storm', title: 'The Storm', text: 'The night the sky took her home — and the long way back began.', hint: 'Where the journey began.', flag: 'chapter1_seen' },
   { id: 'moss_meeting', title: "A Beetle's Map", text: 'Moss, met among the mushrooms — cautious, dry, and secretly kind.', hint: 'Someone in the grove knows the paths.', flag: 'metMoss' },
   { id: 'moss_rescue', title: 'A Bridge for Friends', text: 'A thread across the Fallen Woods, and a friendship that needed no map.', hint: 'Help a beetle who is stuck high up.', flag: 'mossFriend' },
   { id: 'map_complete', title: 'The Whole Map', text: 'Every torn scrap gathered — the forest, remembered.', hint: 'Moss is missing pieces of his map…', flag: 'mossMapComplete' },

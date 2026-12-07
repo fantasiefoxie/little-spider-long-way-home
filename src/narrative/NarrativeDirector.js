@@ -109,11 +109,17 @@ export class NarrativeDirector {
     if (target.id === 'moss') {
       if (target.role === 'streamlands' && !F('mossMapComplete') && questProgress(this.story, 'mossMap').complete) return 'moss_map_return';
       if (target.role === 'intro' && this.story.completedDialogues.includes('moss_grove1') && !F('mossMapOffered')) return 'moss_map_offer';
+      // Signpost re-offer: if the intro offer was never taken up, Moss
+      // offers again here (consumes mossMapStarted via the accept path).
+      if (target.role === 'signpost' && F('metMoss') && !F('mossMapStarted')) return 'moss_map_offer';
+      if (target.role === 'fallenfarewell' && F('mossFriend')) return 'moss_friend40';
       if (target.role === 'cameo' && F('mossMapComplete')) return 'moss_home100_map';
     }
     if (target.id === 'luma') {
       if (target.role === 'cameo' && !F('lumaLightsComplete') && questProgress(this.story, 'lumaLights').complete) return 'luma_lights_return';
       if (target.role === 'cameo' && F('lumaLightsComplete')) return 'luma_home100_lights';
+      // Guide-hint reminder: she still thinks about the sleeping lights.
+      if (target.role === 'cameo' && F('lumaGuideHint')) return 'luma_guide55';
     }
     if (target.id === 'vesper') {
       // NP02.1: selection by QUEST PROGRESS, not the completion flag (which

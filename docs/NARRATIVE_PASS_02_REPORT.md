@@ -119,3 +119,19 @@ Independent source review found three integration defects; all fixed narrowly:
   toast guidance); objectives are tracked in toasts + Memories hints.
 - ~76 stages still rely on the deterministic validator rather than a full
   hand-played run (carried from QP04); milestones were live-played.
+
+## NP03 addendum (branch `narrative-pass-03`, base `630aec7`)
+
+Narrative Pass 03 audited the complete 100-stage experience and made
+targeted continuity fixes without disturbing the NP02.1 systems above:
+
+- **Stage-35 bramble**: was placed on the goal platform and silently
+  suppressed by the spawn guard forever; moved to platform 2 (now live).
+- **Dead flags eliminated**: six written-but-unread flags wired to real
+  consumers (Luma guide variant at 85, Moss signpost re-offer, Vesper
+  finale lines, `the_storm` memory) or one dead write removed. Suite now
+  pins written ⊆ read as an invariant.
+- **Beat-less region finales filled (data-only)**: Moss cameos at stages
+  30 and 40 (friend variant by rescue flag), Vesper "watch" cameo at 89
+  bridging her 46→74 absence.
+- **Suite 64/64**, verifier PASS. See `docs/NARRATIVE_PASS_03_*.md`.

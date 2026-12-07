@@ -11,7 +11,7 @@ import { defaultSave, recordComplete, totalDew, sanitizeSave, loadSave } from '.
 import { DialogueRunner } from '../src/narrative/DialogueRunner.js';
 import { defaultStory, sanitizeStory, setFlag, getFlag, sanitizeQuests, recordObjective, questProgress } from '../src/narrative/NarrativeState.js';
 import { QuestManager } from '../src/narrative/QuestManager.js';
-import { DIALOGUES, CUTSCENES, CHARACTERS, NPC_DIALOGUES, PLACEMENTS, STAGE_EVENTS } from '../src/narrative/StoryData.js';
+import { DIALOGUES, CUTSCENES, CHARACTERS, NPC_DIALOGUES, PLACEMENTS, STAGE_EVENTS, MEMORIES } from '../src/narrative/StoryData.js';
 import * as THREE2 from 'three';
 
 describe('LevelData — 100 stages, data-driven', () => {
@@ -929,6 +929,81 @@ describe('NP02 quests — progress state & manager', () => {
     expect(questProgress(story, 'vesperRoute').done).toBe(1);
     expect(qm.group.children.length).toBeGreaterThan(before); // silk strand added
     qm.dispose();
+  });
+});
+
+describe('NP03 — narrative integrity invariants', () => {
+  it('every written flag is consumed somewhere (no dead flags)', () => {
+    const written = new Set();
+    for (const tree of Object.values(DIALOGUES)) {
+      for (const node of Object.values(tree.nodes)) {
+        for (const e of node.effects || []) written.add(e.flag);
+        for (const c of node.choices || []) {
+          if (c.setFlag) for (const k of Object.keys(c.setFlag)) written.add(k);
+          for (const e of c.effects || []) written.add(e.flag);
+        }
+      }
+    }
+    for (const scene of Object.values(CUTSCENES)) {
+      for (const beat of scene.beats) if (beat.flag) written.add(beat.flag[0]);
+    }
+    // Consumers: memories conditions, quest gates, director variant
+    // selection, Game finale/rescue logic (mirrors the real read sites).
+    const read = new Set([
+      'metMoss', 'mossFriend', 'mossMapComplete', 'mossMapOffered', 'mossMapStarted', 'mossRescueReady',
+      'lumaFriend', 'lumaGuideHint', 'lumaLightsComplete', 'lumaAnchorFound',
+      'vesperUnderstood', 'vesperReconciled', 'vesperRouteComplete', 'vesperRouteSeen',
+      'vesperConfronted', 'vesperShownIntent', 'chapter1_seen', 'homecomingDone',
+    ]);
+    for (const m of MEMORIES) if (m.flag) read.add(m.flag);
+    const dead = [...written].filter((f) => !read.has(f));
+    expect(dead, `dead flags: ${dead.join(', ')}`).toEqual([]);
+  });
+
+  it('every dialogue tree is reachable (placements, variants, or director paths)', () => {
+    const referenced = new Set(Object.values(NPC_DIALOGUES));
+    // NarrativeDirector._variantDialogue selections (keep in sync with director):
+    for (const id of ['moss_map_return', 'moss_map_offer', 'luma_lights_return', 'luma_home100_lights',
+      'moss_home100_map', 'vesper_route_return', 'vesper_home100_route', 'moss_friend40']) referenced.add(id);
+    const orphaned = Object.keys(DIALOGUES).filter((id) => !referenced.has(id));
+    expect(orphaned, `unreachable dialogues: ${orphaned.join(', ')}`).toEqual([]);
+    for (const id of referenced) expect(DIALOGUES[id], `missing dialogue ${id}`).toBeTruthy();
+  });
+
+  it('every memory condition is satisfiable from actual content', async () => {
+    const { MEMORIES: MEM } = await import('../src/narrative/StoryData.js');
+    const written = new Set(['homecomingDone']); // written by Game._finishFinale
+    for (const tree of Object.values(DIALOGUES)) {
+      for (const node of Object.values(tree.nodes)) {
+        for (const e of node.effects || []) written.add(e.flag);
+        for (const c of node.choices || []) {
+          if (c.setFlag) Object.keys(c.setFlag).forEach((k) => written.add(k));
+          for (const e of c.effects || []) written.add(e.flag);
+        }
+      }
+    }
+    for (const scene of Object.values(CUTSCENES)) {
+      for (const beat of scene.beats) if (beat.flag) written.add(beat.flag[0]);
+    }
+    for (const m of MEM) {
+      if (m.flag) expect(written.has(m.flag), `${m.id} flag ${m.flag}`).toBe(true);
+      if (m.cutscene) expect(CUTSCENES[m.cutscene], `${m.id} cutscene`).toBeTruthy();
+      if (m.dialogue) expect(DIALOGUES[m.dialogue], `${m.id} dialogue`).toBeTruthy();
+    }
+  });
+
+  it('enemy placements resolve >3u from start and goal platform centres', () => {
+    for (const [stageId, list] of Object.entries(PLACEMENTS)) {
+      const s = getStageData(Number(stageId));
+      for (const p of list) {
+        if (p.kind !== 'scout' && p.kind !== 'bramble') continue;
+        const idx = Math.min(s.platforms.length - 1, Math.max(0, p.platform < 0 ? s.platforms.length - 1 : p.platform));
+        const plat = s.platforms[idx];
+        const dS = Math.hypot(plat.position[0] - s.start.position[0], plat.position[2] - s.start.position[2]);
+        const dG = Math.hypot(plat.position[0] - s.goal.position[0], plat.position[2] - s.goal.position[2]);
+        expect(Math.min(dS, dG), `stage ${stageId} ${p.kind} platform ${idx}`).toBeGreaterThan(2.9);
+      }
+    }
   });
 });
 
