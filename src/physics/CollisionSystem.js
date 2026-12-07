@@ -1,97 +1,168 @@
 import * as THREE from 'three';
+import { surfaceHeightAt } from './PlatformShapes.js';
 
 /**
- * Sphere-vs-AABB collision for the spider.
+ * Sphere-vs-shape collision for the spider.
  *
  * The spider is treated as a sphere (centre ~0.5 above the feet point).
- * Colliders are axis-aligned boxes supplied by the world builder, which
- * keeps this resolution cheap and stable: push the sphere out along the
- * smallest penetration axis. Landing on a top face zeroes downward
- * velocity and reports `grounded` with the ground normal.
+ * Colliders are THREE.Box3 bounds plus an optional analytic shape
+ * (cylinder segment / ellipsoid — see PlatformShapes.js) that matches the
+ * rendered platform surface. Boxes resolve by closest-point push-out;
+ * cylinders by closest point on the axis segment with interpolated
+ * radius; ellipsoids by unit-sphere mapping with a gradient normal.
+ * Landing on a walkable surface (normal.y > ~0.7) reports grounded.
  */
 
 const _closest = new THREE.Vector3();
 const _delta = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const _sphere = new THREE.Sphere();
+const _u = new THREE.Vector3();
+const _surf = new THREE.Vector3();
+const _seg = new THREE.Vector3();
+const _ap = new THREE.Vector3();
 
 export const PLAYER_RADIUS = 0.45;
 export const PLAYER_HALF_HEIGHT = 0.5;
 
 /**
  * Resolve collisions for a feet-position. Mutates `position` and `velocity`.
- * @returns {{grounded: boolean, groundNormal: THREE.Vector3, bounce: number}}
- *   `bounce` is the strength of a bounce pad landed on this step (0 = none).
+ * @returns {{grounded:boolean, groundNormal:THREE.Vector3, bounce:number, groundBox:object|null}}
  */
 export function resolveCollisions(position, velocity, colliders) {
   let grounded = false;
+  let groundBox = null;
   const groundNormal = new THREE.Vector3(0, 1, 0);
   let bounce = 0;
 
   for (let iter = 0; iter < 2; iter++) {
     const centerY = position.y + PLAYER_HALF_HEIGHT;
+    _center.set(position.x, centerY, position.z);
     for (const box of colliders) {
-      // Broadphase: quick reject using expanded box.
+      // Broadphase: quick reject using the shape's bounding AABB.
       if (
-        position.x < box.min.x - PLAYER_RADIUS || position.x > box.max.x + PLAYER_RADIUS ||
+        _center.x < box.min.x - PLAYER_RADIUS || _center.x > box.max.x + PLAYER_RADIUS ||
         centerY < box.min.y - PLAYER_RADIUS || centerY > box.max.y + PLAYER_RADIUS ||
-        position.z < box.min.z - PLAYER_RADIUS || position.z > box.max.z + PLAYER_RADIUS
+        _center.z < box.min.z - PLAYER_RADIUS || _center.z > box.max.z + PLAYER_RADIUS
       ) continue;
 
-      _center.set(position.x, centerY, position.z);
-      box.clampPoint(_center, _closest); // closest point on the AABB to the sphere centre
-      _delta.set(position.x - _closest.x, centerY - _closest.y, position.z - _closest.z);
-      const distSq = _delta.lengthSq();
-
-      if (distSq > 1e-8) {
-        if (distSq >= PLAYER_RADIUS * PLAYER_RADIUS) continue;
-        const dist = Math.sqrt(distSq);
-        _delta.multiplyScalar(1 / dist);
-        const push = PLAYER_RADIUS - dist;
-        position.x += _delta.x * push;
-        position.z += _delta.z * push;
-        position.y += _delta.y * push;
+      const shape = box.shape;
+      let hit = false;
+      if (shape && shape.type === 'cylinder') {
+        hit = _resolveCylinder(shape, _center, position);
+      } else if (shape && shape.type === 'ellipsoid') {
+        hit = _resolveEllipsoid(shape, _center, position);
       } else {
-        // Centre inside the box: push out along the smallest penetration axis.
-        const px = Math.min(position.x - box.min.x, box.max.x - position.x);
-        const py = Math.min(centerY - box.min.y, box.max.y - centerY);
-        const pz = Math.min(position.z - box.min.z, box.max.z - position.z);
-        _delta.set(0, 0, 0);
-        if (py <= px && py <= pz) {
-          _delta.y = centerY - box.min.y < box.max.y - centerY ? -1 : 1;
-        } else if (px <= pz) {
-          _delta.x = position.x - box.min.x < box.max.x - position.x ? -1 : 1;
-        } else {
-          _delta.z = position.z - box.min.z < box.max.z - position.z ? -1 : 1;
-        }
-        const minPen = Math.min(px, py, pz);
-        position.x += _delta.x * (minPen + PLAYER_RADIUS);
-        position.z += _delta.z * (minPen + PLAYER_RADIUS);
-        position.y += _delta.y * (minPen + PLAYER_RADIUS);
+        hit = _resolveBox(box, _center, position);
       }
+      if (!hit) continue;
 
-      // Velocity response.
+      // Velocity response along the contact normal (_delta).
       const vn = velocity.dot(_delta);
       if (vn < 0) velocity.addScaledVector(_delta, -vn);
       // Walkable floor only: surface normal up-component above ~0.7 (≈45°).
       if (_delta.y > 0.7) {
         grounded = true;
+        groundBox = box;
         groundNormal.set(_delta.x, _delta.y, _delta.z).normalize();
         if (box.kind === 'bounce' && velocity.y <= 0.5) bounce = Math.max(bounce, box.strength || 15);
       }
     }
     if (!grounded && iter === 1) break;
   }
-  return { grounded, groundNormal, bounce };
+  return { grounded, groundNormal, bounce, groundBox };
 }
 
-/** Top surface Y of the highest collider whose XZ footprint contains (x,z), or null. */
+/** Sphere vs AABB. Sets _delta to the contact normal; pushes position out. */
+function _resolveBox(box, center, position) {
+  box.clampPoint(center, _closest);
+  _delta.copy(center).sub(_closest);
+  const distSq = _delta.lengthSq();
+  if (distSq > 1e-8) {
+    if (distSq >= PLAYER_RADIUS * PLAYER_RADIUS) return false;
+    const dist = Math.sqrt(distSq);
+    _delta.multiplyScalar(1 / dist);
+    const push = PLAYER_RADIUS - dist;
+    position.addScaledVector(_delta, push);
+    return true;
+  }
+  // Centre inside the box: push out along the smallest penetration axis.
+  const cx = center.x, cy = center.y, cz = center.z;
+  const px = Math.min(cx - box.min.x, box.max.x - cx);
+  const py = Math.min(cy - box.min.y, box.max.y - cy);
+  const pz = Math.min(cz - box.min.z, box.max.z - cz);
+  _delta.set(0, 0, 0);
+  if (py <= px && py <= pz) _delta.y = cy - box.min.y < box.max.y - cy ? -1 : 1;
+  else if (px <= pz) _delta.x = cx - box.min.x < box.max.x - cx ? -1 : 1;
+  else _delta.z = cz - box.min.z < box.max.z - cz ? -1 : 1;
+  const minPen = Math.min(px, py, pz);
+  position.addScaledVector(_delta, minPen + PLAYER_RADIUS);
+  return true;
+}
+
+/** Sphere vs finite tapered cylinder (axis segment A->B, radii ra->rb). */
+function _resolveCylinder(shape, center, position) {
+  _seg.copy(shape.b).sub(shape.a);
+  _ap.copy(center).sub(shape.a);
+  const len2 = _seg.lengthSq();
+  let t = 0;
+  if (len2 > 1e-8) t = THREE.MathUtils.clamp(_ap.dot(_seg) / len2, 0, 1);
+  _closest.copy(shape.a).addScaledVector(_seg, t);
+  const r = shape.ra + (shape.rb - shape.ra) * t;
+  _delta.copy(center).sub(_closest);
+  const d = _delta.length();
+  if (d >= r + PLAYER_RADIUS) return false;
+  if (d < 1e-5) _delta.set(0, 1, 0);
+  else _delta.multiplyScalar(1 / d);
+  position.addScaledVector(_delta, r + PLAYER_RADIUS - d);
+  return true;
+}
+
+/** Sphere vs ellipsoid (unit-sphere mapping + gradient normal). */
+function _resolveEllipsoid(shape, center, position) {
+  const c = shape.center;
+  const r = shape.radii;
+  _u.set((center.x - c.x) / r.x, (center.y - c.y) / r.y, (center.z - c.z) / r.z);
+  const L = _u.length();
+  if (L < 1e-6) return false;
+  // Surface point in the sphere-centre direction (unit-sphere map).
+  _surf.set(
+    c.x + (_u.x / L) * r.x,
+    c.y + (_u.y / L) * r.y,
+    c.z + (_u.z / L) * r.z,
+  );
+  // Gradient normal ∝ (dx/rx², dy/ry², dz/rz²).
+  _delta.set(
+    (center.x - c.x) / (r.x * r.x),
+    (center.y - c.y) / (r.y * r.y),
+    (center.z - c.z) / (r.z * r.z),
+  );
+  if (_delta.lengthSq() < 1e-8) _delta.set(0, 1, 0);
+  _delta.normalize();
+  if (L >= 1) {
+    const d = _centerDistTo(_surf);
+    if (d >= PLAYER_RADIUS) return false;
+    position.addScaledVector(_delta, PLAYER_RADIUS - d);
+  } else {
+    // Centre inside the ellipsoid: push out along the gradient by the
+    // remaining depth plus the player radius (approx via mean radius).
+    const avgR = (r.x + r.y + r.z) / 3;
+    position.addScaledVector(_delta, PLAYER_RADIUS + (1 - L) * avgR);
+  }
+  return true;
+}
+
+function _centerDistTo(p) {
+  const dx = _center.x - p.x, dy = _center.y - p.y, dz = _center.z - p.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/** Top surface Y of the highest collider at (x,z) (shape-aware), or null. */
 export function groundHeightAt(x, z, colliders) {
   let best = null;
   for (const box of colliders) {
-    if (x >= box.min.x && x <= box.max.x && z >= box.min.z && z <= box.max.z) {
-      if (best === null || box.max.y > best) best = box.max.y;
-    }
+    const y = surfaceHeightAt(box, x, z);
+    if (y !== null && (best === null || y > best)) best = y;
   }
   return best;
 }

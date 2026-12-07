@@ -114,6 +114,28 @@ sections × 10 buttons, states completed(gold)/unlocked(cream)/locked(dim), clic
 - Save shape: `{ unlockedStage, completed:number[], dew:{[stageId]:number[]}, totalDew, lastStage, muted, quality:'high'|'medium'|'low', sensitivity }` in localStorage `little-spider-save-v1`.
 - AudioManager (manager-owned): `new AudioManager()`, `.init()` (first gesture), `.setMuted(b)`, `.setRegion(i)`, `.sfx(name)` names: jump, land, webShoot, webAttach, webRelease, collect, checkpoint, bounce, splash, victory, click, swing (looping tension, call `.setSwing(speed01)`).
 
+## Quality Pass 02 (branch `quality-pass-02`, base `a472300`)
+
+Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage screenshots).
+
+### New contracts (Phase B–E)
+
+- **`src/physics/PlatformShapes.js`** (manager-owned): `platformColliders(p)` → array of `{min,max,kind,shape?}` matching WorldBuilder meshes exactly:
+  - log → `{type:'cylinder', a:V3, b:V3, ra, rb}` (a = fat end +axis, ra=rad*1.04; b thin, rb=rad*0.62; axis yaw = rotY + (alongX?0:π/2))
+  - rock/stone/leaf/default → `{type:'ellipsoid', center:V3, radii:V3}` radii=(sx/2, sy/2, sz/2)
+  - mushroom → stem box + cap ellipsoid (center y = pos.y −sy/2 + stemH −0.02, radii (sx/2, sy*0.38, sz/2))
+  - plank/porch → box (rotY-expanded extents as before)
+  - `makeEllipsoidCollider(center, radii, kind, strength)` helper for bounce pads.
+  - `surfaceHeightAt(box, x, z)` → top Y or null (used by CollisionSystem.groundHeightAt + foot planting).
+- **CollisionSystem**: shape-aware resolution (sphere-vs-cylinder-segment, sphere-vs-ellipsoid approx via unit-sphere map + gradient normal); boxes unchanged. Result gains `groundBox`. Walkable threshold `normal.y > 0.7` retained.
+- **SpiderController**: stores `groundBox`; at update start applies `groundBox.moveDelta` carry (moving platforms) to position+prevPosition.
+- **LevelManager**: wraps colliders into Box3 (shape cloned), builds grid excluding moving colliders, exposes `runtime.movingPlatforms` [{group, collider, base, axis, amp, speed, phase, delta}] and `runtime.platformGroups`, `runtime.human` passthrough.
+- **Game**: single wheel listener (reel if swinging else camera zoom — camera's own wheel listener removed); moving platforms updated inside the fixed-step loop; lighting presets keyed by canonical `timeOfDay` (morning/midday/afternoon/evening/twilight/night) adjusting sun/hemi/fog multipliers; stage-100 finale state machine (skip-able, reuses completing→complete path).
+- **Camera**: `update(dt,target,vel,colliders,occluders?)` — raycast from smoothed target toward desired pos against occluder meshes, shrink distance (min 2.2) before AABB push-out.
+- **SwingPhysics.findBestAnchor(..., isBlocked?)**: candidates scored as before, then first unblocked wins. Game supplies LOS closure (Raycaster vs occluders + shrunk-Box3 ray tests).
+- **LevelData (worker C)**: adds `pattern` per stage ('chain'|'arc'|'vertical'|'branch'|'gauntlet'), optional side platforms flagged `optional:true`, `moving:{axis,amplitude,speed,phase}` on some plank/log platforms (regions ≥3), canonical region `timeOfDay` presets. Stage 1 handcrafted layout unchanged.
+- **WorldBuilder (worker B)**: emits colliders via PlatformShapes, adds branch meshes to occluders, exposes `platformGroups` + `human` (incl. `armR`) in return, trunkTint application, bump maps, soft-edged water + R5 waterfall, AO blob shadows under trees, region dressing (R1 garden props, R3/R7 vines, R7 bigger roots, R8 faster leaves, R2 more side mushrooms), smaller dew orbs.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

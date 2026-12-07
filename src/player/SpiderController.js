@@ -59,6 +59,7 @@ export class SpiderController {
     this.velocity = new THREE.Vector3();
     this.facingYaw = Math.PI;
     this.grounded = false;
+    this.groundBox = null; // collider supporting us (for moving-platform carry)
     this.groundNormal = new THREE.Vector3(0, 1, 0);
     this.swing = null; // { anchor: Vector3, ropeLength: number }
     this.tension = 0;
@@ -88,6 +89,7 @@ export class SpiderController {
     this.facingYaw = yaw;
     this.swing = null;
     this.tension = 0;
+    this.groundBox = null;
     this.hazardHit = null;
     this.group.quaternion.setFromAxisAngle(_Y_AXIS, yaw);
     this._enterState('idle');
@@ -133,6 +135,13 @@ export class SpiderController {
    */
   update(dt, input, world) {
     this.prevPosition.copy(this.position);
+    // Moving-platform carry: ride the delta of the collider we stand on
+    // (Game updates moving platforms once per fixed step before calling us).
+    const carry = this.groundBox && this.groundBox.moveDelta;
+    if (carry && (carry.x !== 0 || carry.y !== 0 || carry.z !== 0)) {
+      this.position.add(carry);
+      this.prevPosition.add(carry);
+    }
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     if (input.jumpPressed) this.jumpBuffer = 0.14; // input buffering window
     this.coyote = this.grounded ? 0.13 : Math.max(0, this.coyote - dt); // coyote window
@@ -285,6 +294,7 @@ export class SpiderController {
     const cols = world.colliderQuery ? world.colliderQuery(this.position, 1.4, _nearCols) : world.colliders;
     const res = resolveCollisions(this.position, vel, cols);
     this.grounded = res.grounded;
+    this.groundBox = res.groundBox || null;
     this.groundNormal.copy(res.groundNormal);
 
     if (res.bounce > 0 && fallSpeed > 1) {

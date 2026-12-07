@@ -1,0 +1,153 @@
+import * as THREE from 'three';
+
+/**
+ * Shape-aware platform collision shapes, derived from the exact mesh
+ * dimensions WorldBuilder uses for each platform kind. This is the single
+ * source of truth shared by the world builder (collision emission),
+ * the collision system (resolution), foot planting, spawn snapping,
+ * and the level validator in tests.
+ *
+ * Shape types:
+ *  - { type:'cylinder', a:V3, b:V3, ra, rb }  finite axis segment, radius
+ *    interpolated ra (@a, fat end) -> rb (@b, thin end). Logs.
+ *  - { type:'ellipsoid', center:V3, radii:V3 } rocks, stones, leaves,
+ *    mushroom caps, bounce pads (all are squashed spheres visually).
+ *  - (no shape) least = axis-aligned box from min/max. Planks, porches,
+ *    mushroom stems.
+ *
+ * Every collider also carries a bounding {min,max} AABB for broadphase.
+ */
+
+function boxCollider(cx, cy, cz, hx, hy, hz, kind = 'solid', extra = null) {
+  return {
+    min: new THREE.Vector3(cx - hx, cy - hy, cz - hz),
+    max: new THREE.Vector3(cx + hx, cy + hy, cz + hz),
+    kind,
+    ...(extra || {}),
+  };
+}
+
+export function makeEllipsoidCollider(center, radii, kind = 'solid', strength = undefined) {
+  const shape = { type: 'ellipsoid', center: center.clone(), radii: radii.clone() };
+  const c = {
+    min: new THREE.Vector3(center.x - radii.x, center.y - radii.y, center.z - radii.z),
+    max: new THREE.Vector3(center.x + radii.x, center.y + radii.y, center.z + radii.z),
+    kind,
+    shape,
+  };
+  if (strength !== undefined) c.strength = strength;
+  return c;
+}
+
+/**
+ * Colliders for one data platform `{position:[x,y,z], size:[sx,sy,sz], kind, rotY}`.
+ * Dimensions mirror WorldBuilder._buildPlatform per kind.
+ */
+export function platformColliders(p) {
+  const [sx, sy, sz] = p.size;
+  const [px, py, pz] = p.position;
+  const rotY = p.rotY || 0;
+
+  switch (p.kind) {
+    case 'log': {
+      const alongX = sx >= sz;
+      const len = Math.max(sx, sz) * 0.99;
+      const rad = Math.min(sx, sz) * 0.5;
+      const yaw = rotY + (alongX ? 0 : Math.PI / 2);
+      const axis = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      const a = new THREE.Vector3(px, py, pz).addScaledVector(axis, len / 2); // fat end (+axis)
+      const b = new THREE.Vector3(px, py, pz).addScaledVector(axis, -len / 2); // thin end
+      const ra = rad * 1.04;
+      const rb = rad * 0.62;
+      const shape = { type: 'cylinder', a, b, ra, rb };
+      const rMax = Math.max(ra, rb);
+      return [{
+        min: new THREE.Vector3(Math.min(a.x, b.x) - rMax, py - rMax, Math.min(a.z, b.z) - rMax),
+        max: new THREE.Vector3(Math.max(a.x, b.x) + rMax, py + rMax, Math.max(a.z, b.z) + rMax),
+        kind: 'solid',
+        shape,
+      }];
+    }
+    case 'mushroom': {
+      const stemH = sy * 0.62;
+      const stemR = Math.min(sx, sz) * 0.21 * 1.15;
+      const stem = boxCollider(px, py - sy / 2 + stemH / 2, pz, stemR, stemH / 2, stemR);
+      const capBaseY = py - sy / 2 + stemH - 0.02;
+      const cap = makeEllipsoidCollider(
+        new THREE.Vector3(px, capBaseY, pz),
+        new THREE.Vector3(sx / 2, sy * 0.38, sz / 2),
+      );
+      return [stem, cap];
+    }
+    case 'rock':
+    case 'stone':
+    case 'leaf':
+    default: {
+      return [makeEllipsoidCollider(
+        new THREE.Vector3(px, py, pz),
+        new THREE.Vector3(sx / 2, sy / 2, sz / 2),
+      )];
+    }
+    case 'plank':
+    case 'porch': {
+      // Flat stable surfaces; rotY-expanded extents as before (small rotations).
+      const cos = Math.abs(Math.cos(rotY)), sin = Math.abs(Math.sin(rotY));
+      const ex = (sx * cos + sz * sin) / 2 + 0.18;
+      const ez = (sx * sin + sz * cos) / 2 + 0.18;
+      return [boxCollider(px, py, pz, ex, sy / 2, ez)];
+    }
+  }
+}
+
+/**
+ * Top surface Y of a collider at world (x,z), or null when outside its
+ * footprint. Used for spawn/checkpoint snapping and per-foot planting.
+ */
+export function surfaceHeightAt(box, x, z) {
+  const shape = box.shape;
+  if (!shape) {
+    return (x >= box.min.x && x <= box.max.x && z >= box.min.z && z <= box.max.z) ? box.max.y : null;
+  }
+  if (shape.type === 'ellipsoid') {
+    const dx = (x - shape.center.x) / shape.radii.x;
+    const dz = (z - shape.center.z) / shape.radii.z;
+    const q = dx * dx + dz * dz;
+    if (q > 1) return null;
+    return shape.center.y + shape.radii.y * Math.sqrt(1 - q);
+  }
+  if (shape.type === 'cylinder') {
+    const abx = shape.b.x - shape.a.x;
+    const abz = shape.b.z - shape.a.z;
+    const len2 = abx * abx + abz * abz;
+    let t = 0;
+    if (len2 > 1e-8) {
+      t = THREE.MathUtils.clamp(((x - shape.a.x) * abx + (z - shape.a.z) * abz) / len2, 0, 1);
+    }
+    const px = shape.a.x + abx * t;
+    const pz = shape.a.z + abz * t;
+    const lat2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    const r = shape.ra + (shape.rb - shape.ra) * t;
+    if (lat2 > r * r) return null;
+    return shape.a.y + Math.sqrt(r * r - lat2);
+  }
+  return null;
+}
+
+/** Deep-enough clone of a collider shape (vectors copied) for Box3 promotion. */
+export function cloneShape(shape) {
+  if (!shape) return undefined;
+  if (shape.type === 'ellipsoid') {
+    return { type: 'ellipsoid', center: shape.center.clone(), radii: shape.radii.clone() };
+  }
+  if (shape.type === 'cylinder') {
+    return { type: 'cylinder', a: shape.a.clone(), b: shape.b.clone(), ra: shape.ra, rb: shape.rb };
+  }
+  return { ...shape };
+}
+
+/** Shift a shape by a delta (moving platforms). Mutates in place. */
+export function shiftShape(shape, delta) {
+  if (!shape) return;
+  if (shape.type === 'ellipsoid') shape.center.add(delta);
+  else if (shape.type === 'cylinder') { shape.a.add(delta); shape.b.add(delta); }
+}
