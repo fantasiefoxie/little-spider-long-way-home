@@ -72,6 +72,43 @@ stage; measured frame costs unchanged within software-GL variance
 (physics ≤0.1 ms/step; draw calls within QP03 band). No new per-frame
 allocations in hot loops (QuestManager reuses temp vectors).
 
+## Addendum — Narrative Pass 02.1 (dialogue & encounter integrity)
+
+Independent source review found three integration defects; all fixed narrowly:
+
+1. **Terminal dialogue lines were invisible.** `DialogueRunner._enter()`
+   finished immediately on `end:true` nodes, hiding every tree's final line
+   (28 terminal nodes across the trees). Terminal nodes now enter like any
+   other node (text + one-shot effects via `onNode`); advancing past them
+   closes and fires `onEnd` exactly once. Suite pins this (emitted text,
+   stays open, effects once, invalid inputs safe); live-verified on
+   `moss_grove1`'s close node.
+2. **Duplicate enemy suppression.** `EnemyManager` deduped by authored id
+   (`'scout'`), so the second authored scout on stages 21/75/80 never
+   spawned. Instances now carry unique ids (`scout-0`, `scout-1`) seeded per
+   placement; dedupe only rejects exact duplicate placements
+   (kind+platform+offset) — the protection it was for. Integration tests
+   cover counts, FSM independence (engaged scout never perturbs the other's
+   patrol), distinguishable events, bramble cycle, lifecycle/disposal,
+   repeated loads, and no-spawn-near-start/goal across all placement stages.
+3. **Quest completion/visual persistence.** Vesper's return dialogue was
+   unreachable (selector required the flag only that dialogue writes);
+   selection now keys off `questProgress(...).complete`, and completing it
+   sets both `vesperRouteComplete` and `vesperRouteSeen`. Luma's kindled
+   lights now register *real, usable web anchors* (persisted via quest
+   state, restored on revisit, deduped) with distinct
+   sleeping/revealed/kindled visuals; completed silk points respawn as
+   restored strands (no collectible node); fragments stay gone. Quest
+   resources are explicitly owned/disposed (shared vs per-prop), idempotent
+   across clear/dispose; spy-verified in tests. Companion actions freeze
+   during dialogue and yield transforms to the CutsceneDirector during
+   cutscenes (explicit `actionsFrozen`/`cutsceneOwnedIds` options); Luma's
+   stage-51 follow starts only after her intro completes. Quest activation
+   is now one consistent rule — objectives are early discoveries available
+   once the giver is met (`metMoss`/`lumaFriend`/`vesperReconciled`); the
+   offer/accept dialogues gate the *return* conversations, documented in
+   COMPANION_DESIGN.md. Suite: **60/60**; verifier: **PASS**.
+
 ## Known limitations
 
 - Companion follow/goto is authored-segment only (no general navigation),

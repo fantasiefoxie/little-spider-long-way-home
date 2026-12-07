@@ -173,6 +173,17 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Relationships**: variant dialogues by flag (map return/offer, lights return, route return, home variants), finale lines composed conditionally from quest flags; no scores, one canonical ending.
 - **Tests**: 56/56 (quest sanitize/idempotent recording, fragment collect-once/no-respawn, light reveal→lit, silk connect+strand, strengthened scout independence). Live: fragment/light/silk flows, Luma follow (moved 1.93u trailing), Vesper lead (2.25u), conditional finale line ("The nursery line holds…").
 
+## Narrative Pass 02.1 (branch `narrative-pass-02.1`, base `97cb859`)
+
+- **Terminal nodes**: `DialogueRunner._enter()` no longer finishes on `end:true` — terminal lines (28 nodes) display and stay open until advance; effects once, `onEnd` once. Live-verified on `moss_grove1` close node.
+- **Enemy identity**: dedupe keyed on authored id hid the 2nd scout on 21/75/80. Instances now `${kind}-${index}` (unique patrols/phases), dedupe only exact duplicate placements. Strengthened independence test (engaged scout never perturbs the other's patrol).
+- **Quest completion circle broken**: Vesper return selected by `questProgress.complete` (not the flag it writes); completing it sets both flags + memory. Moss/Luma flows audited consistent.
+- **Light anchors real**: kindling registers a usable anchor (deduped), restored kindled + anchor on revisit; sleeping/revealed/kindled visuals distinct. Silk strands reconstructed on revisit; fragments stay gone.
+- **Companion control**: `NPCManager.update(..., {actionsFrozen, cutsceneOwnedIds})` — actions freeze in dialogue, cutscene owns transforms, resume without jumps; Luma 51 follow starts only after intro; clearAction/stage-change cleanup tested.
+- **Disposal**: shared vs owned resources tracked; spy-verified exactly-once disposal, idempotent clear/dispose.
+- **Activation rule** (documented): objectives are early discoveries gated on meeting the ally; offer/accept dialogues gate *return* conversations.
+- **Verifier: PASS** (60/60 tests; live dual-scout stages, light→anchor attach, vesper return flow, finale variants). Cameo/goal corridor guard added post-verification (finale no longer pre-empts Vesper's return dialogue; cameo offset widened) and live-checked.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

@@ -1094,6 +1094,112 @@ describe('Narrative systems (NP01)', () => {
   });
 });
 
+describe('NP02.1 — companion action freeze & cutscene ownership', () => {
+  const runtimeFor = (stageId) => {
+    const stage = getStageData(stageId);
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    return { stage, colliders };
+  };
+
+  it('follow advances in play, freezes in dialogue, resumes without jumping', async () => {
+    const { NPCManager } = await import('../src/actors/NPCManager.js');
+    const { PLACEMENTS: PL } = await import('../src/narrative/StoryData.js');
+    const mgr = new NPCManager(new THREE.Scene());
+    mgr.spawnForStage(51, runtimeFor(51), PL[51]);
+    const luma = mgr.getActor('luma');
+    expect(luma).toBeTruthy();
+    const player = new THREE.Vector3(6, 4, -20);
+    mgr.setFollow('luma', () => player, { x: 0, y: 1.6, z: 0 });
+    const start = luma.position.clone();
+    for (let i = 0; i < 60; i++) mgr.update(1 / 60, i / 60, player);
+    expect(luma.position.distanceTo(start)).toBeGreaterThan(0.5); // advanced
+    // Frozen during dialogue: position bit-stable across updates.
+    const frozenAt = luma.position.clone();
+    for (let i = 0; i < 60; i++) mgr.update(1 / 60, 1 + i / 60, player, { actionsFrozen: true });
+    expect(luma.position.distanceTo(frozenAt)).toBeLessThan(1e-6);
+    // Resume: continues from the frozen spot (no teleport to target).
+    const beforeResume = luma.position.clone();
+    for (let i = 0; i < 30; i++) mgr.update(1 / 60, 2 + i / 60, player);
+    const step = luma.position.distanceTo(beforeResume);
+    expect(step).toBeGreaterThan(0.05);
+    expect(step).toBeLessThan(4); // gentle continuation, not a jump
+    mgr.dispose();
+  });
+
+  it('cutscene-owned actors are not overwritten by idle positioning', async () => {
+    const { NPCManager } = await import('../src/actors/NPCManager.js');
+    const { PLACEMENTS: PL } = await import('../src/narrative/StoryData.js');
+    const mgr = new NPCManager(new THREE.Scene());
+    mgr.spawnForStage(51, runtimeFor(51), PL[51]);
+    const luma = mgr.getActor('luma');
+    const player = new THREE.Vector3(0, 3, 0);
+    // Director places Luma at an authored spot mid-cutscene.
+    luma.position.set(10, 8, -30);
+    const authored = luma.position.clone();
+    for (let i = 0; i < 60; i++) mgr.update(1 / 60, i / 60, player, { cutsceneOwnedIds: new Set(['luma']) });
+    expect(luma.position.distanceTo(authored)).toBeLessThan(1e-6);
+    // clearAction + stage change remove actions cleanly.
+    mgr.setFollow('luma', () => player, { x: 0, y: 1.5, z: 0 });
+    mgr.clearAction('luma');
+    const act = mgr._actions?.get('luma');
+    expect(act === undefined || act.mode === 'idle').toBe(true);
+    mgr.dispose();
+    expect(mgr.actors).toHaveLength(0);
+  });
+
+  it('vesper variant selects by quest progress, then homecoming variant after return', async () => {
+    const { NarrativeDirector } = await import('../src/narrative/NarrativeDirector.js');
+    const { recordObjective } = await import('../src/narrative/NarrativeState.js');
+    const story = defaultStory();
+    let opened = null;
+    const director = new NarrativeDirector(story, { onDialogue: (id) => { opened = id; }, onSave: () => {} });
+    const cameo = { kind: 'vesper', id: 'vesper', role: 'cameo', pos: new THREE.Vector3() };
+    // Route incomplete: generic fallback (no tree) — not the return dialogue.
+    director.interact(cameo);
+    expect(opened).not.toBe('vesper_route_return');
+    // Complete the route (progress only, no flags).
+    for (const o of ['silk1', 'silk2', 'silk3']) recordObjective(story, 'vesperRoute', o);
+    director.interact(cameo);
+    expect(opened).toBe('vesper_route_return');
+    // After the return dialogue runs (flags set), second interact → homecoming variant.
+    setFlag(story, 'vesperRouteComplete', true);
+    setFlag(story, 'vesperRouteSeen', true);
+    director.interact(cameo);
+    expect(opened).toBe('vesper_home100_route');
+  });
+
+  it('QuestManager disposal: shared resources survive clear, dispose exactly once', async () => {
+    const { QuestManager } = await import('../src/narrative/QuestManager.js');
+    const story = defaultStory();
+    story.flags.lumaFriend = true;
+    const qm = new QuestManager(new THREE.Scene(), story, { onSave: () => {} });
+    qm.spawnForStage(52, runtimeFor(52));
+    const prop = qm.props[0];
+    expect(prop).toBeTruthy();
+    const sharedOrbGeo = qm._sharedRes().geos.orb;
+    let geoDisposes = 0;
+    let matDisposes = 0;
+    const ogd = sharedOrbGeo.dispose.bind(sharedOrbGeo);
+    sharedOrbGeo.dispose = () => { geoDisposes++; return ogd(); };
+    const odm = prop.head.material.dispose.bind(prop.head.material);
+    prop.head.material.dispose = () => { matDisposes++; return odm(); };
+    qm.clear();
+    expect(geoDisposes).toBe(0); // shared geometry survives clear
+    expect(matDisposes).toBe(1); // cloned per-prop material disposed once
+    qm.clear(); // idempotent
+    expect(matDisposes).toBe(1);
+    qm.dispose();
+    expect(geoDisposes).toBe(1); // shared disposed at teardown
+    qm.dispose(); // idempotent teardown
+    expect(geoDisposes).toBe(1);
+  });
+});
+
 it('loadSave survives unparseable stored JSON and throwing storage', () => {
     const store = new Map([['little-spider-save-v1', '{not json!!']]);
     globalThis.localStorage = {
