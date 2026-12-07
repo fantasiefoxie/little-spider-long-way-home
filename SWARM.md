@@ -235,6 +235,12 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Human-rate encounters**: stage 13 full loop completed incl. pounce-stun mid-charge (f1988) + recovery under pressure; stage 27 pounce miss → clean recovery (scenario 2), hidden=true, goal approach 0.8u. Hazard/persistence/save-load regressions clean.
 - **Tests 83/83** (+4 WD10). Build passes. Docs: `docs/WORLD_DESIGN_PASS_10_*.md` ×10. Verifier: round 1 BLOCK (LOS boxes ancestor-local) → fixed via scene-graph refresh → round 2 PASS (0/69 mismatches, live block + clear-line intact).
 
+## HP01 — Human Experience Validation (branch `hp01-human-validation`, base `2658144`, docs only)
+
+- **Outcome: INCONCLUSIVE — no human validation claimed.** Genuine play was attempted through the environment's real input channels and is blocked by tooling, not by the game: `press` taps (no hold API) produce no movement/jump (2s trace flat, `_jumpQueued` never set); pointer lock fails (`WrongDocumentError`) so web-shoot/wheel handlers can't fire; canvas has no accessibility ref for click/drag tools; and no human subject was available for subjective metrics.
+- **What was genuinely observed:** normal-load player surface on stages 1/13 (HUD, controls line, readable forest floor from spawn) via screenshots; baseline integrity 83/83 + build verified. No gameplay code changed.
+- **Deliverables:** `docs/HP01_*.md` ×5 (report, issue register HP01-001 evaluation-blocker, control/readability audit, matrix, next-milestone rec). Recommendation: accept WD10 as mechanically verified only; run HP02 staffed human playtest (real keyboard/mouse + pointer lock) before any balance/teaching changes.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
