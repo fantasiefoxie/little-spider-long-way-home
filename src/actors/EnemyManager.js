@@ -108,6 +108,50 @@ function _surfaceYAt(x, z, colliders) {
   return best;
 }
 
+/** WD10: cheap LOS — does any occluder AABB intersect segment a->b?
+ * Boxes are precomputed world AABBs at spawn; analytic test runtimes
+ * without occluders simply never block. */
+function _losBlocked(ax, ay, az, bx, by, bz, boxes) {
+  if (!boxes || !boxes.length) return false;
+  // Manual slab test over the segment (avoids Ray.intersectsBox quirks).
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq < 1e-8) return false;
+  const len = Math.sqrt(lenSq);
+  const ux = dx / len, uy = dy / len, uz = dz / len;
+  const maxT = len * 0.97;
+  for (const box of boxes) {
+    let tmin = 0, tmax = maxT, ok = true;
+    // X slab
+    if (Math.abs(ux) < 1e-8) { if (ax < box.min.x || ax > box.max.x) ok = false; }
+    else {
+      let t1 = (box.min.x - ax) / ux, t2 = (box.max.x - ax) / ux;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+      if (tmin > tmax) ok = false;
+    }
+    if (!ok) continue;
+    // Y slab
+    if (Math.abs(uy) < 1e-8) { if (ay < box.min.y || ay > box.max.y) continue; }
+    else {
+      let t1 = (box.min.y - ay) / uy, t2 = (box.max.y - ay) / uy;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+    // Z slab
+    if (Math.abs(uz) < 1e-8) { if (az < box.min.z || az > box.max.z) continue; }
+    else {
+      let t1 = (box.min.z - az) / uz, t2 = (box.max.z - az) / uz;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** WD09: is (x,z) inside a cover collider (log/rock) footprint? */
 function _blockedByCover(x, z, cols) {
   if (!cols) return false;
@@ -224,6 +268,22 @@ export class EnemyManager {
     if (!platforms || platforms.length === 0 || !Array.isArray(placements)) return;
     const colliders = runtime.colliders || [];
     this._colliders = colliders;
+    // WD10: world AABBs of occluder meshes for LOS-gated detection
+    // (computed once per stage spawn; static geometry).
+    this._occluderBoxes = [];
+    if (Array.isArray(runtime.occluders)) {
+      // Parent groups may not have updated matrixWorld yet at spawn —
+      // refresh the whole scene graph first so boxes are true world AABBs.
+      if (this.scene && typeof this.scene.updateMatrixWorld === 'function') {
+        this.scene.updateMatrixWorld(true);
+      }
+      for (const o of runtime.occluders) {
+        try {
+          const b = new THREE.Box3().setFromObject(o);
+          if (!b.isEmpty()) this._occluderBoxes.push(b);
+        } catch { /* ignore non-mesh occluders */ }
+      }
+    }
 
     const startPos = Array.isArray(stage.start?.position) ? stage.start.position : null;
     const goalPos = Array.isArray(stage.goal?.position) ? stage.goal.position : null;
@@ -376,10 +436,14 @@ export class EnemyManager {
       if (sense.hidden) rec.hiddenT = (rec.hiddenT || 0) + dt; else rec.hiddenT = 0;
       // Pounce: player falling feet-first onto the enemy stuns it and
       // bounces the spider off (the spider-scale "combat" interaction).
+      // WD10 window, sized from the jump arc (probe-verified): a running
+      // jump crosses the enemy XZ near apex, feet ~1.7u above its top, so
+      // the window reaches top+2.0; XZ 1.25 ≈ combined body radii plus
+      // patrol drift over the arc. Falling-only (vy<-2.5) is unchanged.
       if (player && sense.playerVel && sense.playerVel.y < -2.5 && rec.state !== 'stunned') {
         const topY = rec.pos.y + (rec.kind === 'scout' ? 0.55 : 0.75);
-        if (_distXZ(rec.pos.x, rec.pos.z, player.x, player.z) < 0.95 &&
-            player.y > topY - 0.35 && player.y < topY + 1.15) {
+        if (_distXZ(rec.pos.x, rec.pos.z, player.x, player.z) < 1.25 &&
+            player.y > topY - 0.35 && player.y < topY + 2.0) {
           rec.state = 'stunned';
           rec.stateT = 0;
           events.push({ type: 'stun', pos: rec.group.position.clone(), enemyId: rec.id });
@@ -462,7 +526,8 @@ export class EnemyManager {
       this._syncScoutGroup(rec, { bobY: bob });
 
       const detR = SCOUT_DETECT_R * (sense.hidden ? 0.35 : 1);
-      if (centre && group.position.distanceTo(centre) < detR) {
+      if (centre && group.position.distanceTo(centre) < detR &&
+          !_losBlocked(rec.pos.x, rec.pos.y + 0.4, rec.pos.z, centre.x, centre.y, centre.z, this._occluderBoxes)) {
         rec.lastKnown = centre.clone();
         rec.state = 'telegraph';
         rec.stateT = 0;
@@ -646,7 +711,8 @@ export class EnemyManager {
         const dy = Math.abs(player.y - rec.pos.y);
         const detR = BRAMBLE_DETECT_R * (sense.hidden ? 0.35 : 1);
         const dyLim = rec.groundRole ? 2.5 : BRAMBLE_DETECT_DY;
-        if (hd <= detR && dy < dyLim) {
+        if (hd <= detR && dy < dyLim &&
+            !_losBlocked(rec.pos.x, rec.pos.y + 0.5, rec.pos.z, centre.x, centre.y, centre.z, this._occluderBoxes)) {
           rec.lastKnown = { x: player.x, z: player.z };
           rec.state = 'telegraph';
           rec.stateT = 0;
@@ -713,7 +779,8 @@ export class EnemyManager {
         this._syncBrambleGroup(rec, cols);
         rec.state = 'recover';
         rec.stateT = 0;
-      } else if ((rec.hiddenT || 0) > 0.6) {
+      } else if ((rec.hiddenT || 0) > 0.6 || (player && Math.abs(player.y - rec.pos.y) > 3.5)) {
+        // WD10: sustained hiding OR vertical escape breaks the charge.
         rec.state = 'recover';
         rec.stateT = 0;
       } else {
@@ -757,6 +824,7 @@ export class EnemyManager {
     }
     this.enemies = [];
     this._colliders = [];
+    this._occluderBoxes = [];
     // Geometries/materials are shared (ActorFactory cache) — never disposed here.
   }
 }

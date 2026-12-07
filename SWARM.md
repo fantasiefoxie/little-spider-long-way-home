@@ -228,6 +228,13 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Batch H integration**: Luma follows player down to ground layer (stage 51 live: follow mode, −7.8u descent); quests/camera/save untouched.
 - **Tests 79/79** (+7 WD09 incl. scout-investigate timeout + high-anchor reel-hoist physics). Build passes. 100-stage matrix clean (covers/shrubs/arch-anchors/pads everywhere, ground last, 0 errors). Docs: `docs/WORLD_DESIGN_PASS_09_*.md` ×7. Verifier round 1 BLOCK (arch reel claim) → corrected + scout timeout fixed; round 2 code PASS, doc clause fixed. Post-verifier human-standard runs (deterministic fixed-step, real key events, aim-servo shots via `_tryAttachWeb`, human reel cadence): stage 13 full fall→hide→recover→complete loop; stage 51 fall→Luma-follow→recover→goal-approach 1.0u; stage 1 traverse complete.
 
+## World Design Pass 10 (branch `world-design-pass-10`, base `ce07abd`)
+
+- **Batch A/B pounce root cause**: jump arc crosses enemy XZ at apex (feet 1.65u above top) — above the old top+1.15 window, ~0.1s in-window vs patrol drift. Fix: window to top+2.0 / XZ 1.25 (falling-only unchanged). Probe: 2.2u@4.2us now stuns; grounded walk-in still excluded.
+- **Batch C/D AI**: LOS-gated detection (occluder AABBs cached at spawn, manual slab test); charge aborts on >3.5u elevation diff; investigate/loss-of-target cycle unit+live verified. Stealth-under-pursuit live on stages 13/27 (timelines in reports).
+- **Human-rate encounters**: stage 13 full loop completed incl. pounce-stun mid-charge (f1988) + recovery under pressure; stage 27 pounce miss → clean recovery (scenario 2), hidden=true, goal approach 0.8u. Hazard/persistence/save-load regressions clean.
+- **Tests 83/83** (+4 WD10). Build passes. Docs: `docs/WORLD_DESIGN_PASS_10_*.md` ×10. Verifier: round 1 BLOCK (LOS boxes ancestor-local) → fixed via scene-graph refresh → round 2 PASS (0/69 mismatches, live block + clear-line intact).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).

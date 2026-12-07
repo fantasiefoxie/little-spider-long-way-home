@@ -1366,6 +1366,150 @@ describe('WD09 — environmental gameplay integration', () => {
   });
 });
 
+describe('WD10 — ground encounter mastery', () => {
+  const groundRuntime = (stageId, extra = {}) => {
+    const stage = getStageData(stageId);
+    const gy = Math.min(...stage.platforms.map((p) => p.position[1] + p.size[1] / 2)) - 7.5;
+    const ground = new THREE.Box3(new THREE.Vector3(-80, gy - 1, -400), new THREE.Vector3(80, gy, 80));
+    ground.kind = 'ground';
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      if (c.strength !== undefined) b.strength = c.strength;
+      return b;
+    });
+    colliders.push(ground);
+    return { stage, colliders, groundY: gy, ...extra };
+  };
+
+  it('jump-arc pounce connects once (no duplicate stun while stunned)', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const rt = groundRuntime(13);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    const bx = b.pos.x, bz = b.pos.z;
+    let stuns = 0;
+    for (let i = 0; i < 240; i++) {
+      const t = i / 60;
+      const p = new THREE.Vector3(bx - 2.2 + 4.2 * t, Math.max(rt.groundY + 10.8 * t - 12 * t * t, rt.groundY), bz);
+      const vel = new THREE.Vector3(4.2, 10.8 - 24 * t, 0);
+      const evs = mgr.update(1 / 60, p, rt.colliders, { playerVel: vel, playerHidden: false });
+      stuns += evs.filter((e) => e.type === 'stun').length;
+    }
+    expect(stuns).toBe(1);
+    expect(['recover', 'patrol']).toContain(b.state); // recovered cleanly, not stuck
+    mgr.dispose();
+  });
+
+  it('a lateral jump miss leaves the enemy cycling normally (no stuck states)', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const rt = groundRuntime(13);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    const bx = b.pos.x, bz = b.pos.z;
+    let stuns = 0;
+    for (let i = 0; i < 600; i++) {
+      const t = (i % 90) / 60;
+      const p = new THREE.Vector3(bx - 2.2 + 4.2 * t, Math.max(rt.groundY + 10.8 * t - 12 * t * t, rt.groundY), bz + 2.2);
+      const vel = new THREE.Vector3(4.2, 10.8 - 24 * t, 0);
+      const evs = mgr.update(1 / 60, p, rt.colliders, { playerVel: vel, playerHidden: false });
+      stuns += evs.filter((e) => e.type === 'stun').length;
+    }
+    expect(stuns).toBe(0);
+    expect(['patrol', 'telegraph', 'charge', 'recover', 'investigate']).toContain(b.state);
+    mgr.dispose();
+  });
+
+  it('terrain occluder blocks detection (LOS), clear line detects', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const setup = () => {
+      const rt = groundRuntime(13);
+      const mgr = new EnemyManager(new THREE.Scene());
+      mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+      const b = mgr.enemies.find((e) => e.groundRole);
+      return { mgr, rt, b };
+    };
+    // control: no wall -> telegraphs
+    {
+      const { mgr, rt, b } = setup();
+      const player = new THREE.Vector3(b.pos.x + 3.5, rt.groundY, b.pos.z);
+      let saw = false;
+      for (let i = 0; i < 120 && !saw; i++) {
+        const evs = mgr.update(1 / 60, player, rt.colliders, { playerHidden: false });
+        if (evs.some((e) => e.type === 'telegraph')) saw = true;
+      }
+      expect(saw).toBe(true);
+      mgr.dispose();
+    }
+    // wall between -> no telegraph
+    {
+      const rt = groundRuntime(13);
+      const mgr = new EnemyManager(new THREE.Scene());
+      mgr.spawnForStage(13, rt, PLACEMENTS[13]); // placeholder spawn to learn bramble pos
+      const b0 = mgr.enemies.find((e) => e.groundRole);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(1, 4, 16));
+      wall.position.set(b0.pos.x + 1.75, rt.groundY + 2, b0.pos.z);
+      wall.updateMatrixWorld(true);
+      mgr.dispose();
+      const rt2 = groundRuntime(13, { occluders: [wall] });
+      // the wall is also cover geometry: the patrol turns around at it
+      const cover = new THREE.Box3(
+        new THREE.Vector3(b0.pos.x + 1.25, rt.groundY, b0.pos.z - 8),
+        new THREE.Vector3(b0.pos.x + 2.25, rt.groundY + 1, b0.pos.z + 8));
+      cover.kind = 'cover';
+      rt2.colliders.push(cover);
+      const mgr2 = new EnemyManager(new THREE.Scene());
+      mgr2.spawnForStage(13, rt2, PLACEMENTS[13]);
+      const b = mgr2.enemies.find((e) => e.groundRole);
+      const player = new THREE.Vector3(b.pos.x + 3.5, rt.groundY, b.pos.z);
+      let saw = false;
+      for (let i = 0; i < 180 && !saw; i++) {
+        const evs = mgr2.update(1 / 60, player, rt2.colliders, { playerHidden: false });
+        if (evs.some((e) => e.type === 'telegraph')) saw = true;
+      }
+      expect(saw).toBe(false);
+      mgr2.dispose();
+    }
+  });
+
+  it('gaining elevation breaks a bramble charge; elevated player is not detected', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const rt = groundRuntime(13);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, rt, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    const near = new THREE.Vector3(b.pos.x + 3.5, rt.groundY, b.pos.z);
+    let charging = false;
+    for (let i = 0; i < 240 && !charging; i++) {
+      mgr.update(1 / 60, near, rt.colliders, { playerHidden: false });
+      if (b.state === 'charge') charging = true;
+    }
+    expect(charging).toBe(true);
+    const high = new THREE.Vector3(b.pos.x, rt.groundY + 6, b.pos.z);
+    let broke = false;
+    for (let i = 0; i < 60 && !broke; i++) {
+      mgr.update(1 / 60, high, rt.colliders, { playerHidden: false });
+      if (b.state === 'recover') broke = true;
+    }
+    expect(broke).toBe(true);
+    // elevated player alone never triggers detection
+    let tele = false;
+    for (let i = 0; i < 180 && !tele; i++) {
+      const evs = mgr.update(1 / 60, high, rt.colliders, { playerHidden: false });
+      if (evs.some((e) => e.type === 'telegraph')) tele = true;
+    }
+    expect(tele).toBe(false);
+    mgr.dispose();
+  });
+});
+
 describe('WD08 — forest detailing', () => {
   const _ctx2d = new Proxy({}, {
     get: (t, k) => {
