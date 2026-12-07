@@ -1573,9 +1573,14 @@ export class Game {
       this._updateMovingPlatforms();
       this.controller.update(FIXED, input, physWorld);
       // Enemies decide on the same fixed clock; contact = knockback (never death).
+      const pHidden = this._isPlayerHidden(rt);
+      if (pHidden && !this._wasHidden) {
+        this._hint('hidden', 'Hidden in the leaves', 'Stay still. They lose your trail.');
+      }
+      this._wasHidden = pHidden;
       for (const ev of this.enemyManager.update(FIXED, this.controller.position, rt.colliders, {
         playerVel: this.controller.velocity,
-        playerHidden: this._isPlayerHidden(rt),
+        playerHidden: pHidden,
       })) {
         this._handleEnemyEvent(ev);
       }
@@ -1719,14 +1724,16 @@ export class Game {
     }
   }
 
-  /** WD07 stealth state: grounded on the ground layer, still, in a leaf pile. */
+  /** WD07/09 stealth state: grounded on the ground layer, still, in a
+   * leaf pile or a ground shrub. */
   _isPlayerHidden(rt) {
-    if (!this.controller.grounded || rt.groundY === undefined || !rt.hidingSpots?.length) return false;
+    if (!this.controller.grounded || rt.groundY === undefined) return false;
     const pos = this.controller.position;
     if (pos.y > rt.groundY + 1.2) return false;
     const hSpeed = Math.hypot(this.controller.velocity.x, this.controller.velocity.z);
     if (hSpeed > 1.6) return false;
-    return rt.hidingSpots.some((s) => Math.hypot(pos.x - s.x, pos.z - s.z) < s.r);
+    const inSpot = (s) => Math.hypot(pos.x - s.x, pos.z - s.z) < s.r;
+    return (rt.hidingSpots?.some(inSpot) || false) || (rt.shrubHides?.some(inSpot) || false);
   }
 
   /** Enemy events from the fixed-step EnemyManager: telegraphs warn, hits knock back. */

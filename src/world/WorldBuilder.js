@@ -1352,6 +1352,8 @@ export class WorldBuilder {
     const hidingSpots = []; // WD07 ground-layer leaf piles (stealth cover)
     const steppingLogs = []; // WD07 intermediate root-logs (recovery steps)
     const forestDetail = { grass: 0, flowers: 0, shrubs: 0, logs: 0, rocks: 0, roots: 0, litter: 0 };
+    const coverColliders = []; // WD09: standable log/rock cover (appended before ground)
+    const shrubHides = []; // WD09: ground shrubs double as hiding spots
 
     // ------------------------------------------------------------ ground/depth
     const groundRadius = (Math.max(maxX - minX, maxZ - minZ) * 0.75 + 22) * 2;
@@ -1738,6 +1740,7 @@ export class WorldBuilder {
         forestDetail.shrubs = COUNT;
         for (let i = 0; i < COUNT; i++) {
           const { x, z } = rand() < 0.6 ? treeXZ(1.4, 3) : edgeXZ();
+          shrubHides.push({ x, y: groundY, z, r: 1.35 });
           const shrub = new THREE.Group();
           shrub.position.set(x, groundY, z);
           shrub.rotation.y = rand() * Math.PI * 2;
@@ -1762,13 +1765,20 @@ export class WorldBuilder {
           const { x, z } = edgeXZ();
           const len = rr(rand, 4, 7);
           const r = rr(rand, 0.32, 0.5);
+          const yaw = rand() * Math.PI * 2;
           const log = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.12, len, 9), barkMat());
           log.rotation.order = 'YXZ';
-          log.rotation.y = rand() * Math.PI * 2;
+          log.rotation.y = yaw;
           log.rotation.z = Math.PI / 2;
           log.position.set(x, groundY + r * 0.82, z);
           log.castShadow = log.receiveShadow = true;
           group.add(log);
+          // WD09: fallen logs are standable cover (ellipsoid along the log axis).
+          coverColliders.push(makeEllipsoidCollider(
+            new THREE.Vector3(x, groundY + r * 0.82, z),
+            new THREE.Vector3(len / 2, r, r),
+            'cover', undefined, yaw,
+          ));
         }
       }
 
@@ -1779,6 +1789,7 @@ export class WorldBuilder {
         for (let i = 0; i < CLUSTERS; i++) {
           const { x, z } = edgeXZ();
           const n = 1 + Math.floor(rand() * 3);
+          let biggest = null;
           for (let j = 0; j < n; j++) {
             forestDetail.rocks++;
             const r = rr(rand, 0.22, 0.6);
@@ -1792,6 +1803,15 @@ export class WorldBuilder {
             rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
             rock.castShadow = rock.receiveShadow = true;
             group.add(rock);
+            if (!biggest || r > biggest.r) biggest = { pos: rock.position.clone(), r, yaw: rock.rotation.y };
+          }
+          // WD09: the largest rock per cluster is standable cover.
+          if (biggest && biggest.r >= 0.4) {
+            coverColliders.push(makeEllipsoidCollider(
+              biggest.pos,
+              new THREE.Vector3(biggest.r * 1.05, biggest.r * 0.75, biggest.r * 1.05),
+              'cover', undefined, biggest.yaw,
+            ));
           }
         }
       }
@@ -1808,6 +1828,11 @@ export class WorldBuilder {
           arch.rotation.y = rand() * Math.PI * 2;
           arch.castShadow = arch.receiveShadow = true;
           group.add(arch);
+          // WD09: the first two root arches carry low web anchors —
+          // deliberate ground-level attachment points for recovery.
+          if (forestDetail.roots <= 2) {
+            anchorPoints.push(new THREE.Vector3(arch.position.x, groundY + 1.5, arch.position.z));
+          }
         }
       }
     }
@@ -2626,6 +2651,10 @@ export class WorldBuilder {
       });
     }
 
+    // WD09 cover colliders (logs/rocks) join after bounce pads/steps,
+    // before the ground (which stays last).
+    for (const c of coverColliders) colliders.push(c);
+
     // WD07 ground collider: the visual disc becomes walkable terrain.
     // Top face at groundY; radius slightly inside the visual disc so the
     // edge reads as a real drop-off back to the kill plane.
@@ -2656,6 +2685,7 @@ export class WorldBuilder {
       hidingSpots,
       steppingLogs,
       forestDetail,
+      shrubHides,
     };
   }
 

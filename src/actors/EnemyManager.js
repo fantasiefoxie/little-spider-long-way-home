@@ -108,6 +108,16 @@ function _surfaceYAt(x, z, colliders) {
   return best;
 }
 
+/** WD09: is (x,z) inside a cover collider (log/rock) footprint? */
+function _blockedByCover(x, z, cols) {
+  if (!cols) return false;
+  for (const c of cols) {
+    if (!c || c.kind !== 'cover' || !c.min || !c.max) continue;
+    if (x >= c.min.x - 0.25 && x <= c.max.x + 0.25 && z >= c.min.z - 0.25 && z <= c.max.z + 0.25) return true;
+  }
+  return false;
+}
+
 /** Surface Y at a platform's centre: live colliders, then analytic, then box top. */
 function _platformTopY(plat, colliders) {
   const px = plat.position[0];
@@ -363,6 +373,7 @@ export class EnemyManager {
 
     for (const rec of this.enemies) {
       rec.animT += dt;
+      if (sense.hidden) rec.hiddenT = (rec.hiddenT || 0) + dt; else rec.hiddenT = 0;
       // Pounce: player falling feet-first onto the enemy stuns it and
       // bounces the spider off (the spider-scale "combat" interaction).
       if (player && sense.playerVel && sense.playerVel.y < -2.5 && rec.state !== 'stunned') {
@@ -406,6 +417,27 @@ export class EnemyManager {
       this._clampScoutAboveSurface(rec, cols);
       this._syncScoutGroup(rec, { bobY: bob * 0.15 });
       if (rec.stateT >= 3) { rec.state = 'recover'; rec.stateT = 0; }
+    } else if (rec.state === 'investigate') {
+      _flapWings(parts, 0.5, 0.3, 18, rec.animT, rec.phase);
+      const tgt = rec.investigateTarget || rec.a;
+      const dx = tgt.x - rec.pos.x, dy = tgt.y - rec.pos.y, dz = tgt.z - rec.pos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 0.6) {
+        const step = SCOUT_SPEED * 1.7 * dt;
+        rec.pos.x += (dx / dist) * Math.min(step, dist);
+        rec.pos.y += (dy / dist) * Math.min(step, dist);
+        rec.pos.z += (dz / dist) * Math.min(step, dist);
+        group.rotation.y = _dampAngle(group.rotation.y, Math.atan2(dx, dz), 6, dt);
+        this._clampScoutAboveSurface(rec, cols);
+        this._syncScoutGroup(rec, { bobY: bob * 0.5 });
+        // Safety: an unreachable (e.g. surface-clamped) target must not
+        // pin the scout in investigate forever.
+        if (rec.stateT > 4) { rec.state = 'recover'; rec.stateT = 0; }
+      } else {
+        group.rotation.y = _dampAngle(group.rotation.y, Math.atan2(dx, dz), 8, dt);
+        this._syncScoutGroup(rec, { bobY: bob * 0.5 });
+        if (rec.stateT >= 0.7) { rec.state = 'recover'; rec.stateT = 0; }
+      }
     } else if (rec.state === 'patrol') {
       _flapWings(parts, 0.5, 0.55, 40, rec.animT, rec.phase);
       const target = rec.goingToB ? rec.b : rec.a;
@@ -431,6 +463,7 @@ export class EnemyManager {
 
       const detR = SCOUT_DETECT_R * (sense.hidden ? 0.35 : 1);
       if (centre && group.position.distanceTo(centre) < detR) {
+        rec.lastKnown = centre.clone();
         rec.state = 'telegraph';
         rec.stateT = 0;
         events.push({ type: 'telegraph', enemyId: rec.id });
@@ -439,11 +472,13 @@ export class EnemyManager {
         );
       }
     } else if (rec.state === 'telegraph') {
-      // WD07 stealth: a hidden spider breaks the scout's interest.
+      if (centre && !sense.hidden && rec.lastKnown) rec.lastKnown.copy(centre);
+      // WD09 stealth: a hidden spider breaks contact — the scout
+      // investigates the last known position, then gives up.
       if (sense.hidden && rec.stateT > 0.2) {
-        rec.state = 'patrol';
+        rec.state = 'investigate';
         rec.stateT = 0;
-        rec.goingToB = rec.pos.distanceTo(rec.b) > rec.pos.distanceTo(rec.a);
+        rec.investigateTarget = (rec.lastKnown || centre || rec.pos).clone();
       }
       _flapWings(parts, 0.5, 0.6, 65, rec.animT, rec.phase);
       if (centre) {
@@ -547,11 +582,38 @@ export class EnemyManager {
         group.rotation.z = 0;
         if (parts.head) parts.head.rotation.x = 0;
       }
+    } else if (rec.state === 'investigate') {
+      // WD09: check the spider's last known position, then give up.
+      group.scale.y = 1;
+      if (parts.head) parts.head.rotation.x = 0.12;
+      this._brambleLegs(rec, 0.15, 5);
+      const lk = rec.lastKnown || { x: rec.anchor.x, z: rec.anchor.z };
+      const tx = THREE.MathUtils.clamp(lk.x, bounds.minX, bounds.maxX);
+      const tz = THREE.MathUtils.clamp(lk.z, bounds.minZ, bounds.maxZ);
+      const dx = tx - rec.pos.x, dz = tz - rec.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.45) {
+        const preX = rec.pos.x, preZ = rec.pos.z;
+        const step = BRAMBLE_SPEED * 1.35 * dt;
+        rec.pos.x += (dx / dist) * Math.min(step, dist);
+        rec.pos.z += (dz / dist) * Math.min(step, dist);
+        if (_blockedByCover(rec.pos.x, rec.pos.z, cols)) {
+          rec.pos.x = preX; rec.pos.z = preZ;
+          rec.state = 'recover'; rec.stateT = 0;
+        } else {
+          group.rotation.y = _dampAngle(group.rotation.y, Math.atan2(dx, dz), 8, dt);
+        }
+      } else {
+        group.rotation.y = _dampAngle(group.rotation.y, Math.atan2(dx, dz), 8, dt);
+        if (rec.stateT >= 0.9) { rec.state = 'patrol'; rec.stateT = 0; }
+      }
+      this._syncBrambleGroup(rec, cols);
     } else if (rec.state === 'patrol') {
       group.scale.y = 1;
       group.rotation.z = 0;
       if (parts.head) parts.head.rotation.x = 0;
       this._brambleLegs(rec, 0.3, 9);
+      const prePatrolX = rec.pos.x, prePatrolZ = rec.pos.z;
       if (rec.axis === 'x') {
         rec.pos.x += rec.dir * BRAMBLE_SPEED * dt;
         if (rec.pos.x >= bounds.maxX) { rec.pos.x = bounds.maxX; rec.dir = -1; }
@@ -567,6 +629,11 @@ export class EnemyManager {
       const laneDelta = lane - rec.pos[other];
       const laneStep = BRAMBLE_SPEED * dt;
       rec.pos[other] += THREE.MathUtils.clamp(laneDelta, -laneStep, laneStep);
+      // WD09: cover (logs/rocks) blocks patrol — turn around instead of
+      // walking through it.
+      if (_blockedByCover(rec.pos.x, rec.pos.z, cols)) {
+        rec.pos.x = prePatrolX; rec.pos.z = prePatrolZ; rec.dir *= -1;
+      }
 
       const moveYaw = rec.axis === 'x'
         ? Math.atan2(rec.dir, 0)
@@ -580,6 +647,7 @@ export class EnemyManager {
         const detR = BRAMBLE_DETECT_R * (sense.hidden ? 0.35 : 1);
         const dyLim = rec.groundRole ? 2.5 : BRAMBLE_DETECT_DY;
         if (hd <= detR && dy < dyLim) {
+          rec.lastKnown = { x: player.x, z: player.z };
           rec.state = 'telegraph';
           rec.stateT = 0;
           events.push({ type: 'telegraph', enemyId: rec.id });
@@ -587,9 +655,10 @@ export class EnemyManager {
         }
       }
     } else if (rec.state === 'telegraph') {
-      // WD07 stealth: hiding breaks off the charge before it starts.
+      if (player && !sense.hidden) rec.lastKnown = { x: player.x, z: player.z };
+      // WD09 stealth: hiding breaks contact — investigate last known.
       if (sense.hidden && rec.stateT > 0.15) {
-        rec.state = 'patrol';
+        rec.state = 'investigate';
         rec.stateT = 0;
         group.scale.y = 1;
         if (parts.head) parts.head.rotation.x = 0;
@@ -625,6 +694,7 @@ export class EnemyManager {
       group.scale.y = 1;
       if (parts.head) parts.head.rotation.x = 0.1;
       this._brambleLegs(rec, 0.4, 13);
+      const preChargeX = rec.pos.x, preChargeZ = rec.pos.z;
       rec.pos.x += rec.chargeDir.x * BRAMBLE_CHARGE_SPEED * dt;
       rec.pos.z += rec.chargeDir.z * BRAMBLE_CHARGE_SPEED * dt;
       const clampedX = THREE.MathUtils.clamp(rec.pos.x, bounds.minX, bounds.maxX);
@@ -637,13 +707,24 @@ export class EnemyManager {
       );
       this._syncBrambleGroup(rec, cols);
 
-      if (!rec.hitThisCharge && centre && group.position.distanceTo(centre) < BRAMBLE_HIT_R) {
-        rec.hitThisCharge = true;
-        events.push({ type: 'hit', pos: group.position.clone(), enemyId: rec.id });
-      }
-      if (hitEdge || rec.stateT >= BRAMBLE_CHARGE_MAX_T) {
+      // WD09: cover stops the charge; sustained hiding breaks pursuit off.
+      if (_blockedByCover(rec.pos.x, rec.pos.z, cols)) {
+        rec.pos.x = preChargeX; rec.pos.z = preChargeZ;
+        this._syncBrambleGroup(rec, cols);
         rec.state = 'recover';
         rec.stateT = 0;
+      } else if ((rec.hiddenT || 0) > 0.6) {
+        rec.state = 'recover';
+        rec.stateT = 0;
+      } else {
+        if (!rec.hitThisCharge && centre && group.position.distanceTo(centre) < BRAMBLE_HIT_R) {
+          rec.hitThisCharge = true;
+          events.push({ type: 'hit', pos: group.position.clone(), enemyId: rec.id });
+        }
+        if (hitEdge || rec.stateT >= BRAMBLE_CHARGE_MAX_T) {
+          rec.state = 'recover';
+          rec.stateT = 0;
+        }
       }
     } else if (rec.state === 'recover') {
       group.scale.y = 1;

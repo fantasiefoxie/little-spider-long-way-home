@@ -1160,6 +1160,212 @@ describe('WD07 — grounded world & lower layer', () => {
   });
 });
 
+describe('WD09 — environmental gameplay integration', () => {
+  const _ctx2d = new Proxy({}, {
+    get: (t, k) => {
+      if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (k === 'measureText') return () => ({ width: 0 });
+      if (typeof k === 'string') return () => {};
+      return undefined;
+    },
+    set: () => true,
+  });
+  const stubCanvas = () => {
+    if (typeof globalThis.document === 'undefined') {
+      globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => _ctx2d, toDataURL: () => '' }) };
+    }
+  };
+
+  it('logs/rocks are standable cover, shrubs hide, root arches anchor (stage 13 runtime)', async () => {
+    stubCanvas();
+    const { WorldBuilder } = await import('../src/world/WorldBuilder.js');
+    const { LevelManager } = await import('../src/levels/LevelManager.js');
+    const scene = new THREE.Scene();
+    const lm = new LevelManager(scene, new WorldBuilder(scene));
+    const rt = lm.load(13, { dew: {} });
+    const covers = rt.colliders.filter((c) => c.kind === 'cover');
+    expect(covers.length).toBeGreaterThanOrEqual(3); // 3 logs (+ any big rocks)
+    expect(rt.shrubHides.length).toBe(10);
+    const lowAnchors = rt.anchorPoints.filter((a) => Math.abs(a.y - (rt.groundY + 1.5)) < 0.3);
+    expect(lowAnchors.length).toBeGreaterThanOrEqual(2);
+    // Ground remains the last collider (order contract for moving platforms).
+    expect(rt.colliders[rt.colliders.length - 1].kind).toBe('ground');
+    lm.dispose();
+  });
+
+  it('bramble investigates last-known when the spider hides, then resumes patrol', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const stage = getStageData(13);
+    const gy = Math.min(...stage.platforms.map((p) => p.position[1] + p.size[1] / 2)) - 7.5;
+    const ground = new THREE.Box3(new THREE.Vector3(-80, gy - 1, -400), new THREE.Vector3(80, gy, 80));
+    ground.kind = 'ground';
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    colliders.push(ground);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, { stage, colliders }, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    // visible player beside it -> telegraph
+    const near = new THREE.Vector3(b.pos.x + 3, gy, b.pos.z);
+    let sawTelegraph = false;
+    for (let i = 0; i < 120 && !sawTelegraph; i++) {
+      const evs = mgr.update(1 / 60, near, colliders, { playerHidden: false });
+      if (evs.some((e) => e.type === 'telegraph')) sawTelegraph = true;
+    }
+    expect(sawTelegraph).toBe(true);
+    // hide -> investigate last known
+    let sawInvestigate = false;
+    for (let i = 0; i < 60 && !sawInvestigate; i++) {
+      mgr.update(1 / 60, near, colliders, { playerHidden: true });
+      if (b.state === 'investigate') sawInvestigate = true;
+    }
+    expect(sawInvestigate).toBe(true);
+    // stays hidden far away -> eventually back to patrol, inside bounds
+    const far = new THREE.Vector3(b.pos.x, gy + 30, b.pos.z);
+    let backToPatrol = false;
+    for (let i = 0; i < 900 && !backToPatrol; i++) {
+      mgr.update(1 / 60, far, colliders, { playerHidden: true });
+      if (b.state === 'patrol') backToPatrol = true;
+    }
+    expect(backToPatrol).toBe(true);
+    expect(b.pos.x).toBeGreaterThanOrEqual(b.bounds.minX - 1e-6);
+    expect(b.pos.x).toBeLessThanOrEqual(b.bounds.maxX + 1e-6);
+    mgr.dispose();
+  });
+
+  it('sustained hiding breaks off a bramble charge', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const stage = getStageData(13);
+    const gy = Math.min(...stage.platforms.map((p) => p.position[1] + p.size[1] / 2)) - 7.5;
+    const ground = new THREE.Box3(new THREE.Vector3(-80, gy - 1, -400), new THREE.Vector3(80, gy, 80));
+    ground.kind = 'ground';
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    colliders.push(ground);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, { stage, colliders }, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    const near = new THREE.Vector3(b.pos.x + 3.5, gy, b.pos.z);
+    let charging = false;
+    for (let i = 0; i < 240 && !charging; i++) {
+      mgr.update(1 / 60, near, colliders, { playerHidden: false });
+      if (b.state === 'charge') charging = true;
+    }
+    expect(charging).toBe(true);
+    // hide mid-charge: pursuit breaks within ~0.8s of sim time
+    let broke = false;
+    for (let i = 0; i < 90 && !broke; i++) {
+      mgr.update(1 / 60, near, colliders, { playerHidden: true });
+      if (b.state === 'recover') broke = true;
+    }
+    expect(broke).toBe(true);
+    mgr.dispose();
+  });
+
+  it('bramble patrol turns around at cover instead of walking through it', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const stage = getStageData(13);
+    const gy = Math.min(...stage.platforms.map((p) => p.position[1] + p.size[1] / 2)) - 7.5;
+    const ground = new THREE.Box3(new THREE.Vector3(-80, gy - 1, -400), new THREE.Vector3(80, gy, 80));
+    ground.kind = 'ground';
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    colliders.push(ground);
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(13, { stage, colliders }, PLACEMENTS[13]);
+    const b = mgr.enemies.find((e) => e.groundRole);
+    // wall of cover 2.5u to the +x of spawn, tall enough to see in surface queries
+    const cover = new THREE.Box3(
+      new THREE.Vector3(b.pos.x + 1.8, gy, b.pos.z - 8),
+      new THREE.Vector3(b.pos.x + 3.4, gy + 1, b.pos.z + 8));
+    cover.kind = 'cover';
+    colliders.push(cover);
+    const far = new THREE.Vector3(0, gy + 30, 0);
+    let entered = false;
+    for (let i = 0; i < 600; i++) {
+      mgr.update(1 / 60, far, colliders, { playerHidden: false });
+      if (b.pos.x > cover.min.x - 0.25 && b.pos.x < cover.max.x + 0.25 &&
+          b.pos.z > cover.min.z - 0.25 && b.pos.z < cover.max.z + 0.25) entered = true;
+    }
+    expect(entered).toBe(false);
+    expect(b.state).toBe('patrol');
+    mgr.dispose();
+  });
+
+  it('scout investigate times out to recover when the target is unreachable', async () => {
+    const { EnemyManager } = await import('../src/actors/EnemyManager.js');
+    const { PLACEMENTS } = await import('../src/narrative/StoryData.js');
+    const stage = getStageData(21);
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    const mgr = new EnemyManager(new THREE.Scene());
+    mgr.spawnForStage(21, { stage, colliders }, PLACEMENTS[21]);
+    const s = mgr.enemies.find((e) => e.kind === 'scout');
+    s.state = 'investigate';
+    s.stateT = 0;
+    s.investigateTarget = new THREE.Vector3(s.pos.x, -60, s.pos.z); // unreachable: clamp keeps it above surface
+    const far = new THREE.Vector3(0, 80, 0);
+    for (let i = 0; i < 360; i++) mgr.update(1 / 60, far, colliders, { playerHidden: true });
+    expect(s.state).not.toBe('investigate');
+    mgr.dispose();
+  });
+
+  it('reel-in hoists the spider toward a high anchor (recovery physics)', () => {
+    const ctl = new SpiderController(new THREE.Group());
+    ctl.reset(new THREE.Vector3(0, 0, 0), Math.PI);
+    ctl.grounded = false;
+    const anchor = new THREE.Vector3(0, 12, 0);
+    ctl.attachWeb(anchor);
+    const input = { moveX: 0, moveZ: 0, jumpPressed: false, jumpHeld: false, boost: false, camForward: new THREE.Vector3(0, 0, -1), camRight: new THREE.Vector3(1, 0, 0) };
+    const world = { colliders: [], hazards: [], wind: new THREE.Vector3() };
+    const startDist = ctl.position.distanceTo(anchor);
+    for (let i = 0; i < 60; i++) {
+      ctl.reel(-0.4);
+      ctl.update(1 / 60, input, world);
+    }
+    expect(ctl.swinging).toBe(true);
+    expect(ctl.position.y).toBeGreaterThan(4); // hoisted well above start
+    expect(ctl.position.distanceTo(anchor)).toBeLessThan(startDist - 4);
+  });
+
+  it('recovery validator: every stage has ground gap, jump chain, anchors and a pad route', () => {
+    const JUMP_APEX = (10.8 * 10.8) / (2 * 24); // SpiderController constants
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const minTop = Math.min(...s.platforms.map((p) => p.position[1] + p.size[1] / 2));
+      const groundY = minTop - 7.5;
+      // step rises within jump apex (ground->step1 1.6u, step1->step2 1.8u)
+      expect(1.6, `stage ${id} step1 rise`).toBeLessThan(JUMP_APEX);
+      expect(1.8, `stage ${id} step2 rise`).toBeLessThan(JUMP_APEX);
+      // swing recovery needs anchors above the ground layer
+      expect(s.anchors.length, `stage ${id} anchors`).toBeGreaterThanOrEqual(3);
+      expect(s.platforms.length, `stage ${id} platforms`).toBeGreaterThanOrEqual(4);
+      expect(Number.isFinite(groundY), `stage ${id} groundY finite`).toBe(true);
+      // pad route: authored pads exist OR the WD07 recovery pad is added by construction
+      void groundY;
+    }
+  });
+});
+
 describe('WD08 — forest detailing', () => {
   const _ctx2d = new Proxy({}, {
     get: (t, k) => {

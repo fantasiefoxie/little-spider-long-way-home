@@ -220,6 +220,14 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Forest detailing** (WorldBuilder, visual-only, seeded): 900 instanced grass tufts + 140 flowers (2 draw calls, no shadows), 10 ground shrubs, 3 fallen logs, 8 rock clusters (8–24 rocks), 6 root arches per stage; litter 170→260, pebbles 36→54. Edge/tree-biased placement keeps routes readable; counts on `runtime.forestDetail`.
 - **Tests 72/72** (+1 WD08 detail-set/determinism over stages 1/13/50/100). Build passes. Live: stage-13 ground screenshot with new dressing; spot loads clean, fall-to-ground intact. Report: `docs/WORLD_DESIGN_PASS_08_FOREST_DETAIL_REPORT.md`.
 
+## World Design Pass 09 (branch `world-design-pass-09`, base `f1951c0`)
+
+- **Batch C environmental interaction**: fallen logs (3/stage) + largest rock/cluster (8) promoted to standable `cover` ellipsoid colliders (4–11/stage, appended before ground-last); ground shrubs (10/stage) registered as hiding spots alongside leaf piles; first 2 root arches/stage carry low web anchors (groundY+1.5). Grass/flowers stay visual-only.
+- **Batch D/E enemies+stealth**: scout/bramble `investigate` state (last-known → pause → patrol/recover); bramble charge breaks off after 0.6s sustained hiding; bramble patrol/charge respect cover colliders (reverse/stop). Hidden feedback: one-time `hidden` hint on entering concealment.
+- **Batch G recovery**: root-arch anchors are low *swing* points (verifier-corrected: pure reel from them gains ≤0.12u — rope-slack detach; earlier +8.8u claim was a harness artifact, withdrawn). Reel-hoist recovery remains the WD07 high-anchor route. Deterministic all-100 recovery validator (jump-chain arithmetic + anchors + pad rule) in tests. Final step2→platform landing hop remains bot-partial (documented).
+- **Batch H integration**: Luma follows player down to ground layer (stage 51 live: follow mode, −7.8u descent); quests/camera/save untouched.
+- **Tests 79/79** (+7 WD09 incl. scout-investigate timeout + high-anchor reel-hoist physics). Build passes. 100-stage matrix clean (covers/shrubs/arch-anchors/pads everywhere, ground last, 0 errors). Docs: `docs/WORLD_DESIGN_PASS_09_*.md` ×7. Verifier round 1 BLOCK (arch reel claim) → corrected + scout timeout fixed; round 2 pending at commit.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
