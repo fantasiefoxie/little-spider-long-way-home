@@ -9,7 +9,8 @@ import { groundHeightAt } from '../src/physics/CollisionSystem.js';
 import { ThirdPersonCamera } from '../src/camera/ThirdPersonCamera.js';
 import { defaultSave, recordComplete, totalDew, sanitizeSave, loadSave } from '../src/game/GameState.js';
 import { DialogueRunner } from '../src/narrative/DialogueRunner.js';
-import { defaultStory, sanitizeStory, setFlag, getFlag } from '../src/narrative/NarrativeState.js';
+import { defaultStory, sanitizeStory, setFlag, getFlag, sanitizeQuests, recordObjective, questProgress } from '../src/narrative/NarrativeState.js';
+import { QuestManager } from '../src/narrative/QuestManager.js';
 import { DIALOGUES, CUTSCENES, CHARACTERS, NPC_DIALOGUES, PLACEMENTS, STAGE_EVENTS } from '../src/narrative/StoryData.js';
 import * as THREE2 from 'three';
 
@@ -764,6 +765,22 @@ describe('NP01.1 — enemy instance identity & FSMs', () => {
     expect(states).not.toEqual(['patrol', 'patrol']);
     expect(events.some((e) => e.type === 'telegraph')).toBe(true);
     expect(new Set(events.filter((e) => e.type === 'telegraph').map((e) => e.enemyId)).size).toBeGreaterThanOrEqual(1);
+    // Strengthened independence (NP02 Phase 0): while scout-0 is engaged
+    // (telegraph/dive/recover), scout-1 must remain in patrol — its FSM is
+    // driven only by its own detection, never by scout-0's state.
+    mgr.dispose();
+    mgr.spawnForStage(21, runtimeFor(21), PLACEMENTS[21]);
+    const [a, b] = mgr.enemies;
+    const pAtA = a.pos.clone(); pAtA.y -= 0.5;
+    let sawEngaged = false;
+    for (let i = 0; i < 300; i++) {
+      mgr.update(1 / 60, pAtA, runtimeFor(21).colliders);
+      if (a.state === 'telegraph' || a.state === 'dive') {
+        sawEngaged = true;
+        expect(b.state).toBe('patrol');
+      }
+    }
+    expect(sawEngaged).toBe(true);
     mgr.dispose();
   });
 
@@ -817,6 +834,101 @@ describe('NP01.1 — enemy instance identity & FSMs', () => {
     }
     mgr.dispose();
     expect(mgr.enemies).toHaveLength(0);
+  });
+});
+
+describe('NP02 quests — progress state & manager', () => {
+  const runtimeFor = (stageId) => {
+    const stage = getStageData(stageId);
+    const colliders = stage.platforms.flatMap((p) => platformColliders(p)).map((c) => {
+      const b = new THREE.Box3(c.min.clone(), c.max.clone());
+      b.kind = c.kind;
+      if (c.shape) b.shape = c.shape;
+      return b;
+    });
+    return { stage, colliders };
+  };
+
+  it('sanitizeQuests drops junk ids and keeps valid progress', () => {
+    const q = sanitizeQuests({
+      mossMap: { fragments: ['frag1', 'bogus', 'frag2'] },
+      lumaLights: { lit: ['light1', 42] },
+      vesperRoute: 'junk',
+      unknownQuest: { fragments: ['frag1'] },
+    });
+    expect(q.mossMap.fragments).toEqual(['frag1', 'frag2']);
+    expect(q.lumaLights.lit).toEqual(['light1']);
+    expect(q.vesperRoute.connected).toEqual([]);
+    expect(sanitizeQuests(null).mossMap.fragments).toEqual([]);
+  });
+
+  it('recordObjective is idempotent and questProgress completes', () => {
+    const story = defaultStory();
+    expect(recordObjective(story, 'mossMap', 'frag1')).toBe(true);
+    expect(recordObjective(story, 'mossMap', 'frag1')).toBe(false); // no duplicate reward
+    recordObjective(story, 'mossMap', 'frag2');
+    recordObjective(story, 'mossMap', 'frag3');
+    expect(questProgress(story, 'mossMap')).toEqual({ done: 3, total: 3, complete: true });
+    expect(questProgress(story, 'lumaLights').complete).toBe(false);
+  });
+
+  it('fragment spawns after metMoss and collects once', () => {
+    const story = defaultStory();
+    story.flags.metMoss = true;
+    const got = [];
+    const qm = new QuestManager(new THREE.Scene(), story, {
+      onObjective: (q, o) => got.push([q, o]),
+      onSave: () => {},
+    });
+    qm.spawnForStage(14, runtimeFor(14));
+    expect(qm.props).toHaveLength(1);
+    expect(qm.props[0].objective.id).toBe('frag1');
+    const p = qm.props[0].pos.clone();
+    qm.update(1 / 60, 0, p); // standing on it
+    qm.update(1 / 60, 0.1, p); // again — must not refire
+    expect(got).toEqual([['mossMap', 'frag1']]);
+    expect(questProgress(story, 'mossMap').done).toBe(1);
+    // Reloading the stage does not respawn the collected fragment.
+    qm.spawnForStage(14, runtimeFor(14));
+    expect(qm.props).toHaveLength(0);
+    qm.dispose();
+  });
+
+  it('luma light reveals at range, then lights on touch', () => {
+    const story = defaultStory();
+    story.flags.lumaFriend = true;
+    const reveals = [];
+    const got = [];
+    const qm = new QuestManager(new THREE.Scene(), story, {
+      onObjective: (q, o) => got.push(o),
+      onReveal: (q, o) => reveals.push(o),
+      onSave: () => {},
+    });
+    qm.spawnForStage(52, runtimeFor(52));
+    expect(qm.props).toHaveLength(1);
+    const prop = qm.props[0];
+    const near = prop.pos.clone(); near.x += 3; // within reveal 5, outside collect 1.7
+    qm.update(1 / 60, 0, near);
+    expect(reveals).toEqual(['light1']);
+    expect(got).toHaveLength(0);
+    qm.update(1 / 60, 0.1, prop.pos.clone());
+    expect(got).toEqual(['light1']);
+    expect(questProgress(story, 'lumaLights').done).toBe(1);
+    qm.dispose();
+  });
+
+  it('silk point connects once and leaves a visible strand', () => {
+    const story = defaultStory();
+    story.flags.vesperReconciled = true;
+    const qm = new QuestManager(new THREE.Scene(), story, { onObjective: () => {}, onSave: () => {} });
+    qm.spawnForStage(92, runtimeFor(92));
+    expect(qm.props.length).toBeGreaterThanOrEqual(1);
+    const prop = qm.props[0];
+    const before = qm.group.children.length;
+    qm.update(1 / 60, 0, prop.pos.clone());
+    expect(questProgress(story, 'vesperRoute').done).toBe(1);
+    expect(qm.group.children.length).toBeGreaterThan(before); // silk strand added
+    qm.dispose();
   });
 });
 

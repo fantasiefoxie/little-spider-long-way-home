@@ -165,6 +165,14 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Enemy identity fix**: dedupe keyed on authored id (`'scout'`) silently dropped the 2nd scout on stages 21/75/80. Instances now get unique ids (`scout-0`, `scout-1`) seeded per placement; dedupe only rejects exact duplicate placements (kind+platform+offset). NPCManager explicitly skips scout/bramble placements. Stage-load cleanup kills stale dialogue/cutscene state (restart-during-dialogue bug).
 - **Tests**: 51/51 (terminal suite, enemy spawn counts 21/75/80, FSM independence, bramble cycle, lifecycle/disposal/no-duplicate-loads, no-spawn-near-start/goal scan). **Verifier: PASS.**
 
+## Narrative Pass 02 (branch `narrative-pass-02`, base `b7e0ea9`)
+
+- **Companion actions** (NPCManager): `setFollow` (flyer glide/walker surface-clamped, rubber-band >14u), `gotoPoint` (queued behind glides), `lookAtPoint`, `react` (perk/flare), `clearAction`; silk-line visual during authored glides. Stage segments: Luma follow (51), Luma goto hidden anchor (55), Vesper lead (90 post-reconciliation).
+- **Quests** (`QuestManager` + StoryData.QUESTS): Missing Map fragments (14/23/38 → return 44), Thousand Little Lights (52/56/63/68, reveal→kindle→adds anchor), Broken Nursery Route silk points (92/96/99, strand visuals). Idempotent recording into sanitized `story.quests`; nothing gates the campaign.
+- **Forest Memories**: 9 entries w/ hint-only locked cards, title+pause entry points, persisted in `story.memories`, unlocked via flags/cutscenes/dialogues at every story write.
+- **Relationships**: variant dialogues by flag (map return/offer, lights return, route return, home variants), finale lines composed conditionally from quest flags; no scores, one canonical ending.
+- **Tests**: 56/56 (quest sanitize/idempotent recording, fragment collect-once/no-respawn, light reveal→lit, silk connect+strand, strengthened scout independence). Live: fragment/light/silk flows, Luma follow (moved 1.93u trailing), Vesper lead (2.25u), conditional finale line ("The nursery line holds…").
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
