@@ -13,6 +13,7 @@ const _desired = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _closest = new THREE.Vector3();
 const _delta = new THREE.Vector3();
+const _occDir = new THREE.Vector3();
 const _fwdTmp = new THREE.Vector3();
 const _rightTmp = new THREE.Vector3();
 const _goal = new THREE.Vector3();
@@ -39,11 +40,10 @@ export class ThirdPersonCamera {
       this.pitch += e.movementY * 0.0017 * this.sensitivity;
       this.pitch = THREE.MathUtils.clamp(this.pitch, -0.35, 1.15);
     });
-    canvas.addEventListener('wheel', (e) => {
-      if (document.pointerLockElement !== canvas) return;
-      if (this.reelMode) return; // Game is using the wheel to reel the web instead
-      this.baseDistance = THREE.MathUtils.clamp(this.baseDistance + Math.sign(e.deltaY) * 1.2, 5.5, 15);
-    }, { passive: true });
+    // NOTE: no wheel listener here — Game owns the single wheel router
+    // (reel while swinging, zoom otherwise) so the two never double-process.
+    this._occlusionRaycaster = new THREE.Raycaster();
+    this._occlusionRaycaster.near = 0.4;
   }
 
   setSensitivity(v) { this.sensitivity = v; }
@@ -92,7 +92,7 @@ export class ThirdPersonCamera {
     this.baseDistance = THREE.MathUtils.clamp(this.baseDistance + delta, 5.5, 15);
   }
 
-  update(dt, targetPos, targetVel, colliders) {
+  update(dt, targetPos, targetVel, colliders, occluders) {
     // Look target: spider + velocity look-ahead, smoothed.
     _look.copy(targetPos).add(_delta.set(0, 1.1, 0));
     if (targetVel) {
@@ -132,6 +132,24 @@ export class ThirdPersonCamera {
       this.smoothedTarget.y + Math.sin(this.pitch) * dist,
       this.smoothedTarget.z + Math.cos(this.yaw) * cp * dist,
     );
+
+    // Occlusion raycast: if a substantial mesh (trunk, house wall, branch)
+    // sits between the spider and the desired camera spot, pull the camera
+    // in front of it (the usual position lerp keeps this smooth, no snapping).
+    if (occluders && occluders.length) {
+      _occDir.copy(_desired).sub(this.smoothedTarget);
+      const fullDist = _occDir.length();
+      if (fullDist > 0.1) {
+        _occDir.multiplyScalar(1 / fullDist);
+        this._occlusionRaycaster.set(this.smoothedTarget, _occDir);
+        this._occlusionRaycaster.far = fullDist - 0.5;
+        const hits = this._occlusionRaycaster.intersectObjects(occluders, false);
+        if (hits.length) {
+          const effDist = Math.max(2.2, hits[0].distance - 0.45);
+          _desired.copy(this.smoothedTarget).addScaledVector(_occDir, effDist);
+        }
+      }
+    }
 
     // Push the camera out of platform AABBs so it never clips inside geometry.
     const R = 0.7;

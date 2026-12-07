@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getStageData } from './LevelData.js';
 import { groundHeightAt } from '../physics/CollisionSystem.js';
+import { platformColliders, cloneShape } from '../physics/PlatformShapes.js';
 
 /**
  * Loads a stage: builds the world via WorldBuilder, applies previously
@@ -66,12 +67,48 @@ export class LevelManager {
       const bx = new THREE.Box3(b.min.clone(), b.max.clone()); // own copies — never alias builder vectors
       bx.kind = b.kind;
       if (b.strength !== undefined) bx.strength = b.strength;
+      const sh = cloneShape(b.shape);
+      if (sh) bx.shape = sh;
       return bx;
     };
+    const colliders = built.colliders.map(toBox3);
+    const hazards = (built.hazards || []).map(toBox3);
+
+    // Moving platforms: link data spec -> mesh group + its (single) collider.
+    // Collider emission order matches platformColliders() per platform, then bounce pads.
+    const movingPlatforms = [];
+    {
+      let offset = 0;
+      stage.platforms.forEach((p, i) => {
+        const count = platformColliders(p).length;
+        if (p.moving && built.platformGroups && built.platformGroups[i]) {
+          const collider = colliders[offset];
+          const group = built.platformGroups[i];
+          const axis = new THREE.Vector3(
+            p.moving.axis === 'x' ? 1 : 0,
+            p.moving.axis === 'y' ? 1 : 0,
+            p.moving.axis === 'z' ? 1 : 0,
+          );
+          const entry = {
+            group, collider, axis,
+            base: group.position.clone(),
+            amplitude: p.moving.amplitude ?? 1.5,
+            speed: p.moving.speed ?? 0.7,
+            phase: p.moving.phase ?? 0,
+            delta: new THREE.Vector3(),
+          };
+          collider.moveDelta = entry.delta;
+          movingPlatforms.push(entry);
+        }
+        offset += count;
+      });
+    }
+
     this.runtime = {
       ...built,
-      colliders: built.colliders.map(toBox3),
-      hazards: (built.hazards || []).map(toBox3),
+      colliders,
+      hazards,
+      movingPlatforms,
       stage,
       startPosition: snap(startPos),
       startYaw,

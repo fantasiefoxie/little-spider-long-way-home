@@ -66,6 +66,12 @@ export class AudioManager {
 
   setRegion(i) { this.region = Math.max(0, Math.min(9, i)); }
 
+  /** Finale mode: quieter, slower, sparser music for the homecoming. */
+  setFinale(on) {
+    this._finale = !!on;
+    if (this.ctx) this.nextNoteTime = Math.min(this.nextNoteTime, this.ctx.currentTime + 0.1);
+  }
+
   _noiseSource(loop = true) {
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuf;
@@ -136,7 +142,7 @@ export class AudioManager {
 
   _schedule() {
     if (!this.ctx) return;
-    const tempo = 0.42; // seconds per eighth-ish step (gentle)
+    const tempo = this._finale ? 0.72 : 0.42; // seconds per step (finale breathes slower)
     while (this.nextNoteTime < this.ctx.currentTime + 0.6) {
       this._playStep(this.step, this.nextNoteTime);
       this.step++;
@@ -153,7 +159,7 @@ export class AudioManager {
     if (bar === 0) this._pad(root * 0.5, t);
     if (bar === 8) this._pad(root * (this.region === 5 ? 0.594 : 0.75), t); // iv vs V flavour
     // Pluck melody: random walk, rests often — leaves room to breathe.
-    if (Math.random() < 0.62) {
+    if (Math.random() < (this._finale ? 0.3 : 0.62)) {
       const idx = scale[Math.floor(Math.random() * scale.length)];
       const oct = Math.random() < 0.25 ? 2 : 1;
       this._pluck(root * oct * Math.pow(2, idx / 12), t, 0.05 + Math.random() * 0.03);

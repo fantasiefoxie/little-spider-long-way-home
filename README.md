@@ -48,6 +48,17 @@ Each stage ends at a glowing goal flower; mid-stage flowers are checkpoints.
 Collect **dew drops** for optional bragging rights. Fall or splash, and you
 wake at the last checkpoint flower.
 
+Stages come in several traversal patterns — straight chains, curving arcs,
+vertical climbs, branching detours with optional side platforms, and long
+multi-anchor gauntlets — and later regions add moving platforms you can
+ride. Stage 100 ends with a short homecoming sequence on the porch
+(press any key or click to skip it).
+
+Platforms have true curved collision (logs, rocks, mushroom caps and leaves
+are cylinders/ellipsoids, not boxes), so the spider stands and walks on the
+actual surfaces you see. The camera pulls in automatically when a trunk or
+the house would block your view, and webs won't attach through solid trees.
+
 ## Tech notes
 
 - **Rendering:** Three.js WebGL, ACES tone mapping, soft shadows that follow

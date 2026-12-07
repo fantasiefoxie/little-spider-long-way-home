@@ -9,6 +9,7 @@ import { UI } from '../ui/UI.js';
 import { loadSave, writeSave, recordComplete, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
 import { findBestAnchor } from '../physics/SwingPhysics.js';
 import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
+import { shiftShape } from '../physics/PlatformShapes.js';
 import { getStageData } from '../levels/LevelData.js';
 
 const LORE = [
@@ -24,12 +25,16 @@ const LORE = [
   ['You know this porch. You know these sounds.', 'Someone is waiting. Someone always was.', 'Home.'],
 ];
 
-const SUN_DIRS = {
-  morning: new THREE.Vector3(-0.55, 0.75, -0.35),
-  afternoon: new THREE.Vector3(0.45, 0.8, -0.3),
-  evening: new THREE.Vector3(0.75, 0.38, 0.25),
-  twilight: new THREE.Vector3(-0.3, 0.3, 0.6),
-  night: new THREE.Vector3(0.2, 0.5, 0.4),
+// Canonical lighting presets keyed by region timeOfDay (LevelData now emits
+// only these strings). Multipliers tune sun/ambient/fog per preset while the
+// theme's own colours still come through.
+const LIGHT_PRESETS = {
+  morning:   { dir: [-0.55, 0.75, -0.35], sun: 1.0,  hemi: 1.0,  fog: 1.0,  floor: 0.5 },
+  midday:    { dir: [0.25, 1.0, -0.2],    sun: 1.25, hemi: 1.1,  fog: 1.18, floor: 0.55 },
+  afternoon: { dir: [0.5, 0.72, -0.3],    sun: 1.05, hemi: 0.95, fog: 1.0,  floor: 0.5 },
+  evening:   { dir: [0.78, 0.34, 0.28],   sun: 0.85, hemi: 0.8,  fog: 0.92, floor: 0.45 },
+  twilight:  { dir: [-0.35, 0.3, 0.55],   sun: 0.62, hemi: 0.95, fog: 0.82, floor: 0.58 },
+  night:     { dir: [0.2, 0.55, 0.4],     sun: 0.4,  hemi: 0.65, fog: 0.7,  floor: 0.42 },
 };
 
 export class Game {
@@ -156,7 +161,7 @@ export class Game {
     this.sun.shadow.camera.updateProjectionMatrix();
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
-    this.sunDir = SUN_DIRS.morning.clone();
+    this.sunDir = new THREE.Vector3(-0.55, 0.75, -0.35);
 
     // Warm bounce fill from below-opposite for the GI approximation feel.
     this.fill = new THREE.DirectionalLight(0xffd9a8, 0.35);
@@ -185,6 +190,10 @@ export class Game {
     this.webCylinder.visible = this.webLine.visible = this.webBlob.visible = this.missCylinder.visible = false;
     this.scene.add(this.webGroup);
     this._missTimer = 0;
+
+    // Web line-of-sight raycaster (shot-time only, not per frame).
+    this._webRaycaster = new THREE.Raycaster();
+    this._webRaycaster.near = 0.7;
 
     // Fade overlay for respawn/stage transitions.
     this.fadeEl = document.createElement('div');
@@ -233,6 +242,7 @@ export class Game {
 
     canvas.addEventListener('click', () => {
       this.audio.init();
+      if (this.state === 'finale') { this._finaleSkip = true; return; }
       if (this.state === 'playing' && document.pointerLockElement !== canvas) this._requestLock();
     });
 
@@ -265,14 +275,15 @@ export class Game {
       this.mouseDown = false;
     });
 
+    // SINGLE wheel router: reel the web while swinging, zoom the camera
+    // otherwise. (The camera no longer listens for wheel events itself,
+    // so one physical wheel turn can never do both.)
     document.addEventListener('wheel', (e) => {
       if (this.state !== 'playing') return;
-      if (this.controller.swinging) {
-        const dir = Math.sign(e.deltaY);
-        this.controller.reel(dir * 1.6);
-        this.camCtrl.reelMode = true;
-        setTimeout(() => { this.camCtrl.reelMode = false; }, 120);
-      }
+      if (document.pointerLockElement !== canvas) return;
+      const dir = Math.sign(e.deltaY);
+      if (this.controller.swinging) this.controller.reel(dir * 1.6);
+      else this.camCtrl.zoomBy(dir * 1.2);
     }, { passive: true });
 
     document.addEventListener('visibilitychange', () => {
@@ -290,6 +301,7 @@ export class Game {
       if (e.code === 'Space') e.preventDefault();
       this.keys.add(e.code);
       this.audio.init();
+      if (this.state === 'finale' && !e.repeat) { this._finaleSkip = true; return; }
       if (this.state === 'playing') {
         if (e.code === 'Space' && !e.repeat) {
           if (this.controller.swinging) {
@@ -447,13 +459,21 @@ export class Game {
     this.sessionDew = new Set();
     this._applyTheme(this.stage.theme);
     this.audio.setRegion(this.stage.regionIndex);
+    this.audio.setFinale(false);
     this.respawnPoint.copy(this.runtime.startPosition);
     this.controller.reset(this.runtime.startPosition, this.runtime.startYaw);
     this.controller.victoryMode = false;
     this.spider.setVictory(false);
     // Spatial partitioning for collision broadphase + fixed-step reset.
-    this.colliderGrid = buildSpatialGrid(this.runtime.colliders, 8);
-    this._colliderQuery = (pos, r, out) => this.colliderGrid.query(pos.x, pos.y, pos.z, r, out);
+    // Moving colliders are excluded from the static grid and merged per query.
+    const moving = this.runtime.movingPlatforms || [];
+    this.colliderGrid = buildSpatialGrid(this.runtime.colliders.filter((c) => !c.moveDelta), 8);
+    this._colliderQuery = (pos, r, out) => {
+      this.colliderGrid.query(pos.x, pos.y, pos.z, r, out);
+      for (const m of moving) out.push(m.collider);
+      return out;
+    };
+    this._simTime = 0;
     this._accumulator = 0;
     this._hitStop = 0;
     this._grace = 0;
@@ -507,16 +527,22 @@ export class Game {
       .lerp(new THREE.Color(0xfff3d9), 0.18);
     if (this.controller) this.skyDome.position.copy(this.controller.position);
 
+    const preset = LIGHT_PRESETS[theme.timeOfDay] || LIGHT_PRESETS.morning;
     this.hemi.color.set(theme.hemisphereSky ?? 0xcfe8ff);
     this.hemi.groundColor.set(theme.hemisphereGround ?? 0x5d7a45);
-    this.hemi.intensity = Math.max(theme.ambientIntensity ?? 0.85, 0.5);
+    this.hemi.intensity = Math.max((theme.ambientIntensity ?? 0.85) * preset.hemi, preset.floor);
     this.ambient.intensity = this.hemi.intensity * 0.3;
     this.sun.color.set(theme.sunColor ?? 0xffe3b3);
-    this.sun.intensity = theme.sunIntensity ?? 2.2;
-    const todAlias = { dusk: 'twilight', 'golden evening': 'evening', golden: 'evening', dawn: 'morning' };
-    this.sunDir.copy(SUN_DIRS[todAlias[theme.timeOfDay] || theme.timeOfDay] || SUN_DIRS.morning);
+    this.sun.intensity = (theme.sunIntensity ?? 2.2) * preset.sun;
+    this.sunDir.set(preset.dir[0], preset.dir[1], preset.dir[2]);
     this.fill.color.set(theme.sunColor ?? 0xffd9a8);
-    this.fill.intensity = theme.timeOfDay === 'twilight' ? 0.12 : 0.35;
+    this.fill.intensity = theme.timeOfDay === 'twilight' || theme.timeOfDay === 'night' ? 0.12 : 0.35;
+    // Atmospheric density per preset (fog was just set from theme by WorldBuilder):
+    // twilight/night pull the fog closer for mood; floors in LevelManager keep it playable.
+    if (this.scene.fog) {
+      this.scene.fog.near *= preset.fog;
+      this.scene.fog.far *= preset.fog;
+    }
   }
 
   _updateSun(force = false) {
@@ -595,7 +621,7 @@ export class Game {
   }
 
   _completeStage() {
-    if (this.state !== 'playing') return;
+    if (this.state !== 'playing' && this.state !== 'finale') return;
     const id = this.stageId;
     const dewIdx = [...this.save.dew[id] || []];
     recordComplete(this.save, id, dewIdx);
@@ -609,6 +635,44 @@ export class Game {
     this._completeTimer = 1.25;
     this.state = 'completing';
     this._exitLock(true);
+  }
+
+  /**
+   * Stage-100 homecoming: a short, skippable sequence — the spider walks
+   * to a resting place by the human, the human notices and waves, the
+   * camera settles into a wide two-shot, then the normal completion
+   * (victory + finale overlay) plays. Any key/click after 1 s skips.
+   */
+  _startFinale() {
+    if (this.state !== 'playing') return;
+    this.state = 'finale';
+    this._finaleT = 0;
+    this._finaleSkip = false;
+    this.controller.releaseWeb(false);
+    this.controller.velocity.set(0, 0, 0);
+    this.controller.grounded = true;
+    const humanPos = this.runtime.human?.group?.position;
+    const goal = this.runtime.goalPosition;
+    this._finaleHumanPos = humanPos ? humanPos.clone() : goal.clone();
+    // Resting place: on the porch, between the goal flower and the human.
+    _finTo.copy(goal).sub(this._finaleHumanPos); _finTo.y = 0;
+    if (_finTo.lengthSq() < 0.01) _finTo.set(0, 0, 1);
+    _finTo.normalize();
+    this._finaleRest = this._finaleHumanPos.clone().addScaledVector(_finTo, 1.7);
+    this._finaleRest.y = goal.y;
+    this._exitLock(true);
+    this.audio.setFinale(true);
+    this.audio.setSwing(0);
+    this.ui.promptInteraction(null);
+    this.ui.toast('Almost home…', 'Someone is waiting on the porch.');
+  }
+
+  _finishFinale() {
+    this.audio.setFinale(false);
+    const arm = this.runtime.human?.armR;
+    if (arm) arm.rotation.z = 0;
+    this.state = 'playing'; // _completeStage guards on playing|finale
+    this._completeStage();
   }
 
   _respawn(hazard = false) {
@@ -647,11 +711,36 @@ export class Game {
   }
 
   // ------------------------------------------------------------ gameplay
+  /**
+   * Line-of-sight for a web shot from `from` to `to`: blocked if the ray
+   * passes through a solid platform AABB (shrunk slightly) or hits a
+   * substantial occluder mesh (trunks, branches, house) before the anchor.
+   */
+  _isWebBlocked(from, to) {
+    const rt = this.runtime;
+    if (!rt) return false;
+    const dist = from.distanceTo(to);
+    if (dist < 2) return false;
+    _losDir.copy(to).sub(from).multiplyScalar(1 / dist);
+    this._webRaycaster.set(from, _losDir);
+    this._webRaycaster.far = dist - 1.1;
+    for (const box of rt.colliders) {
+      _losBox.copy(box).expandByScalar(-0.18);
+      if (this._webRaycaster.ray.intersectsBox(_losBox, _losHit)) {
+        if (_losHit.distanceTo(from) < dist - 1.0) return true;
+      }
+    }
+    if (rt.occluders && rt.occluders.length) {
+      if (this._webRaycaster.intersectObjects(rt.occluders, false).length) return true;
+    }
+    return false;
+  }
+
   _tryAttachWeb() {
     if (!this.runtime) return;
     const origin = this.controller.position.clone().add(new THREE.Vector3(0, 0.55, 0));
     const aim = this.camCtrl.aimDirection(new THREE.Vector3());
-    const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints);
+    const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, 52, (a, b) => this._isWebBlocked(a, b));
     this.audio.sfx('webShoot');
     if (hit) {
       this.controller.attachWeb(hit.anchor);
@@ -720,9 +809,10 @@ export class Game {
       }
     }
 
-    // Goal.
+    // Goal. (Stage 100 diverts into the homecoming sequence instead.)
     if (center.distanceTo(rt.goalPosition.clone().add(_halfUp)) < 2.5) {
-      this._completeStage();
+      if (this.stageId === TOTAL_STAGES) this._startFinale();
+      else this._completeStage();
       return;
     }
 
@@ -819,13 +909,83 @@ export class Game {
       return;
     }
 
+    if (this.state === 'finale') {
+      this._finaleT += dt;
+      const ctl = this.controller;
+      const p = ctl.position;
+      const humanPos = this._finaleHumanPos;
+      const rest = this._finaleRest;
+
+      // Walk to the resting place beside the human, then settle & face them.
+      _finTo.copy(rest).sub(p); _finTo.y = 0;
+      const distRest = _finTo.length();
+      const walking = distRest > 0.12;
+      let walkSpeed = 0;
+      if (walking) {
+        _finTo.normalize();
+        walkSpeed = 1.5;
+        p.addScaledVector(_finTo, Math.min(distRest, walkSpeed * dt));
+        ctl.prevPosition.copy(p);
+      }
+      const faceYaw = Math.atan2(humanPos.x - p.x, humanPos.z - p.z);
+      let dy = faceYaw - ctl.facingYaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      ctl.facingYaw += dy * (1 - Math.exp(-6 * dt));
+      _finYawQ.setFromAxisAngle(_YUP, ctl.facingYaw);
+      this.spider.group.quaternion.copy(_finYawQ);
+      this.spider.group.position.copy(p);
+      this._computeFootPlant(rt.colliders);
+      this.spider.update(dt, {
+        mode: walking ? 'walk' : 'idle',
+        speed: walkSpeed,
+        velocity: walking ? _finTo.clone().multiplyScalar(walkSpeed) : _zero,
+        tension: 0,
+        grounded: true,
+        footPlantY: this._footPlantY,
+      });
+
+      // The human notices: gentle wave after a beat (arm rigged by WorldBuilder).
+      const arm = rt.human?.armR;
+      if (arm) {
+        if (this._finaleT > 1.8 && this._finaleT < 4.4) {
+          arm.rotation.z = -2.1 + Math.sin(this._finaleT * 6.5) * 0.45;
+        } else {
+          arm.rotation.z *= Math.max(0, 1 - dt * 3);
+        }
+      }
+
+      // Camera: slow settle into a wide two-shot of spider + human, framed
+      // from the spider's side (never inside the human or the house wall).
+      _finMid.copy(p).add(humanPos).multiplyScalar(0.5);
+      _finMid.y = rest.y + 2.0;
+      _finCam.copy(rest).sub(humanPos); _finCam.y = 0;
+      if (_finCam.lengthSq() < 0.01) _finCam.set(0, 0, 1);
+      _finCam.normalize();
+      const camSideX = -_finCam.z, camSideZ = _finCam.x;
+      _finCam.set(
+        rest.x + _finCam.x * 8.5 + camSideX * 4.5,
+        rest.y + 3.4,
+        rest.z + _finCam.z * 8.5 + camSideZ * 4.5,
+      );
+      this.camera.position.lerp(_finCam, 1 - Math.exp(-1.4 * dt));
+      this.camera.lookAt(_finMid);
+
+      this.worldBuilder.update(dt, this._elapsed, p);
+      this._updateSun();
+      this._updateParticles(dt);
+      if ((this._finaleSkip && this._finaleT > 1.0) || this._finaleT > 5.4) this._finishFinale();
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
     if (this.state === 'completing') {
       this._completeTimer -= dt;
       this.spider.group.position.copy(this.controller.position);
       this.controller.velocity.multiplyScalar(1 - Math.min(1, dt * 3));
       this.spider.update(dt, { mode: 'victory', speed: 0, velocity: this.controller.velocity, tension: 0 });
       this.worldBuilder.update(dt, this._elapsed, this.controller.position);
-      this.camCtrl.update(dt, this.controller.position, this.controller.velocity, rt.colliders);
+      this.camCtrl.update(dt, this.controller.position, this.controller.velocity, rt.colliders, rt.occluders);
       this._updateSun();
       this._updateParticles(dt);
       if (this._completeTimer <= 0) {
@@ -855,6 +1015,8 @@ export class Game {
     const physWorld = { colliders: rt.colliders, colliderQuery: this._colliderQuery, hazards: rt.hazards, wind: rt.wind };
     let steps = 0;
     while (this._accumulator >= FIXED && steps < 5) {
+      this._simTime += FIXED;
+      this._updateMovingPlatforms();
       this.controller.update(FIXED, input, physWorld);
       input.jumpPressed = false; // edge consumed by first step; buffer lives in controller
       this._accumulator -= FIXED;
@@ -930,7 +1092,7 @@ export class Game {
     });
 
     this.worldBuilder.update(dt, this._elapsed, this.renderPos);
-    this.camCtrl.update(dt, this.renderPos, this.controller.velocity, rt.colliders);
+    this.camCtrl.update(dt, this.renderPos, this.controller.velocity, rt.colliders, rt.occluders);
     this._updateWebVisual(dt, this.renderPos);
     this._updateParticles(dt);
     this._updateSun();
@@ -959,6 +1121,21 @@ export class Game {
     }
   }
 
+  /** Advance moving platforms one fixed step (mesh + collider + carry delta). */
+  _updateMovingPlatforms() {
+    const list = this.runtime && this.runtime.movingPlatforms;
+    if (!list || !list.length) return;
+    for (const m of list) {
+      const off = Math.sin(this._simTime * m.speed + m.phase) * m.amplitude;
+      _mpTarget.copy(m.base).addScaledVector(m.axis, off);
+      m.delta.copy(_mpTarget).sub(m.group.position);
+      m.group.position.copy(_mpTarget);
+      m.collider.min.add(m.delta);
+      m.collider.max.add(m.delta);
+      shiftShape(m.collider.shape, m.delta);
+    }
+  }
+
   /** Frame-budget instrumentation: EMA of input/physics/update/render ms vs 16.67 ms. */
   _recordFrameStats(inputMs, physMs, updMs, renderMs) {
     const s = this.frameStats;
@@ -981,6 +1158,14 @@ function getStageSafeName(stage) {
   return stage ? stage.name : '';
 }
 
+const _losDir = new THREE.Vector3();
+const _losHit = new THREE.Vector3();
+const _losBox = new THREE.Box3();
+const _mpTarget = new THREE.Vector3();
+const _finTo = new THREE.Vector3();
+const _finMid = new THREE.Vector3();
+const _finCam = new THREE.Vector3();
+const _finYawQ = new THREE.Quaternion();
 const _panDir = new THREE.Vector3();
 const _panRight = new THREE.Vector3();
 const _footTmp = new THREE.Vector3();

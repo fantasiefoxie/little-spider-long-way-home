@@ -47,7 +47,7 @@ export const REGIONS = [
       ambientIntensity: 0.5,
       hemisphereSky: 0xd6f2cf,
       hemisphereGround: 0x6a7a4a,
-      timeOfDay: 'warm morning',
+      timeOfDay: 'midday',
       waterColor: 0x7fc4b8,
       grassTint: 0x86b95e,
       trunkTint: 0x7a5230,
@@ -69,7 +69,7 @@ export const REGIONS = [
       ambientIntensity: 0.38,
       hemisphereSky: 0x8fc9a8,
       hemisphereGround: 0x2f4a2e,
-      timeOfDay: 'forest shade',
+      timeOfDay: 'morning',
       waterColor: 0x4f9a8a,
       grassTint: 0x4d8f43,
       trunkTint: 0x5e4230,
@@ -91,7 +91,7 @@ export const REGIONS = [
       ambientIntensity: 0.45,
       hemisphereSky: 0xffd9a8,
       hemisphereGround: 0x8a6a3e,
-      timeOfDay: 'amber afternoon',
+      timeOfDay: 'afternoon',
       waterColor: 0x7fb3a8,
       grassTint: 0xa8a04e,
       trunkTint: 0x8a5a34,
@@ -135,7 +135,7 @@ export const REGIONS = [
       ambientIntensity: 0.28,
       hemisphereSky: 0x7a6ab8,
       hemisphereGround: 0x2e2440,
-      timeOfDay: 'dusk',
+      timeOfDay: 'twilight',
       waterColor: 0x5a6ab8,
       grassTint: 0x4a7a68,
       trunkTint: 0x4a3548,
@@ -157,7 +157,7 @@ export const REGIONS = [
       ambientIntensity: 0.42,
       hemisphereSky: 0xa8c898,
       hemisphereGround: 0x3e5230,
-      timeOfDay: 'ancient day',
+      timeOfDay: 'afternoon',
       waterColor: 0x5a9a8a,
       grassTint: 0x5a8a42,
       trunkTint: 0x6a4a2e,
@@ -179,7 +179,7 @@ export const REGIONS = [
       ambientIntensity: 0.65,
       hemisphereSky: 0xcfeaff,
       hemisphereGround: 0x7ab86a,
-      timeOfDay: 'bright midday',
+      timeOfDay: 'midday',
       waterColor: 0x57bfe8,
       grassTint: 0x7ac74f,
       trunkTint: 0x8a623e,
@@ -201,7 +201,7 @@ export const REGIONS = [
       ambientIntensity: 0.5,
       hemisphereSky: 0xffd9a8,
       hemisphereGround: 0x8a7a4a,
-      timeOfDay: 'late afternoon',
+      timeOfDay: 'evening',
       waterColor: 0x6fb3c8,
       grassTint: 0x9aa854,
       trunkTint: 0x7a5636,
@@ -223,7 +223,7 @@ export const REGIONS = [
       ambientIntensity: 0.5,
       hemisphereSky: 0xffe0b3,
       hemisphereGround: 0x9a7a44,
-      timeOfDay: 'golden evening',
+      timeOfDay: 'evening',
       waterColor: 0x8ac8d8,
       grassTint: 0xb0a85a,
       trunkTint: 0x8a5f3c,
@@ -406,6 +406,7 @@ function buildTutorialStage() {
     regionIndex: 1,
     regionName: region.name,
     difficulty: 1,
+    pattern: 'chain',
     start: { position: [0, 2.0, 1.0], yaw: 0 },
     goal,
     checkpoints: [],
@@ -445,6 +446,36 @@ function platformSizeForKind(rng, kind) {
   }
 }
 
+// Traversal pattern picker (Quality Pass 02). Weights are the target mix;
+// eligibility gates use the file's 1-based regionIndex (1..10):
+//   arc      regionIndex >= 2
+//   vertical regionIndex >= 2
+//   branch   regionIndex >= 2
+//   gauntlet regionIndex >= 5
+// Region 1 is always 'chain' (its stages are the gentle on-ramp, and stage 1
+// is forced to 'chain' in buildTutorialStage above).
+function pickTraversalPattern(rng, regionIndex, stageId) {
+  if (regionIndex < 2) return 'chain';
+  const weighted = [
+    ['chain', 45],
+    ['arc', 20],
+    ['vertical', 15],
+    ['branch', 12],
+  ];
+  if (regionIndex >= 5) weighted.push(['gauntlet', 8]);
+  const total = weighted.reduce((sum, [, weight]) => sum + weight, 0);
+  // Stratified roll: the stage's slot within its region (0..9) picks a
+  // decile stratum and the seeded draw jitters inside it, so the realised
+  // mix tracks the target weights instead of wandering with plain rolls.
+  const localIndex = (stageId - 1) % 10;
+  let roll = ((localIndex + rng()) / 10) * total;
+  for (const [name, weight] of weighted) {
+    if (roll < weight) return name;
+    roll -= weight;
+  }
+  return 'chain';
+}
+
 export function getStageData(stageId) {
   const id = normalizeStageId(stageId);
   if (id === 1) return buildTutorialStage();
@@ -456,8 +487,62 @@ export function getStageData(stageId) {
 
   const rng = mulberry32((Math.imul(id, 2654435761) ^ Math.imul(regionIndex, 40503)) >>> 0);
 
+  // Traversal pattern (Quality Pass 02): drawn from a separate PRNG stream
+  // so pattern selection never perturbs the main generation stream — a
+  // 'chain' stage keeps the exact pre-pattern layout.
+  const patternRng = mulberry32(
+    (Math.imul(id, 2654435761) ^ Math.imul(regionIndex, 40503) ^ 0x70617474) >>> 0,
+  );
+  const pattern = pickTraversalPattern(patternRng, regionIndex, id);
+  let arcPhase = 0;
+  let arcAmp = 0;
+  if (pattern === 'arc') {
+    arcPhase = randRange(patternRng, 0, Math.PI * 2);
+    arcAmp = clamp(randRange(patternRng, 3, 5.4) + (regionIndex - 2) * 0.22, 3, 6);
+  }
+
   // Platform chain ------------------------------------------------------
   const platformCount = clamp(5 + Math.floor(t * 7) + randInt(rng, 0, 2), 5, 14);
+
+  // Pattern plans that depend on the chain length (patternRng stream only).
+  let verticalSteps = null;
+  if (pattern === 'vertical') {
+    verticalSteps = [];
+    let sign = patternRng() < 0.5 ? 1 : -1;
+    for (let i = 1; i < platformCount; i += 1) {
+      if (patternRng() < 0.38) sign = -sign; // sign runs, e.g. up, up, down
+      verticalSteps.push(sign * randRange(patternRng, 1.8, 2.5));
+    }
+  }
+  let gauntletGapIndex = -1;
+  let gauntletTargetWidth = 0;
+  let gauntletRestKind = 'leaf';
+  let gauntletRestSize = 2.2;
+  if (pattern === 'gauntlet') {
+    gauntletTargetWidth = randRange(patternRng, 17, 22);
+    gauntletGapIndex = randInt(patternRng, 1, Math.max(1, platformCount - 3));
+    gauntletRestKind = patternRng() < 0.5 ? 'leaf' : 'stone';
+    gauntletRestSize = randRange(patternRng, 2.0, 2.4);
+  }
+  let branchPlan = null;
+  if (pattern === 'branch') {
+    const optionalCount = randInt(patternRng, 1, 2);
+    const eligibleGaps = [];
+    for (let g = 1; g <= platformCount - 3; g += 1) eligibleGaps.push(g);
+    const chosenGaps = [];
+    while (chosenGaps.length < Math.min(optionalCount, eligibleGaps.length)) {
+      const pick = Math.floor(patternRng() * eligibleGaps.length);
+      chosenGaps.push(eligibleGaps.splice(pick, 1)[0]);
+    }
+    chosenGaps.sort((a, b) => a - b);
+    branchPlan = chosenGaps.map((gapIndex) => ({
+      gapIndex,
+      collectibleCount: randInt(patternRng, 1, 2),
+      sideSign: patternRng() < 0.5 ? -1 : 1,
+      sideOffset: randRange(patternRng, 5, 8),
+      nearerIsA: patternRng() < 0.5,
+    }));
+  }
   const gapMin = 3 + t * 4.5;
   const gapMax = Math.min(REGION_MAX_GAP[regionIndex - 1], 6 + t * 9);
   const stepMaxY =
@@ -523,6 +608,100 @@ export function getStageData(stageId) {
 
   const topOf = (platform) => platform.position[1] + platform.size[1] / 2;
 
+  // Traversal-pattern transforms of the main chain (mutually exclusive).
+  // Anchors / collectibles / hazards below are computed from the transformed
+  // positions, so every derived placement rule stays as before.
+  if (pattern === 'arc') {
+    // x_i = sin(i*0.65 + phase) * amp, shifted by sin(phase)*amp so the
+    // chain still starts at x = 0; the last two steps blend back to x ~ 0.
+    const phaseOffset = Math.sin(arcPhase) * arcAmp;
+    const arcXs = platforms.map((_, i) => {
+      let xArc = Math.sin(i * 0.65 + arcPhase) * arcAmp - phaseOffset;
+      xArc = clamp(xArc, -7, 7);
+      if (i === platforms.length - 1) xArc = 0;
+      else if (i === platforms.length - 2) xArc *= 0.45;
+      return xArc;
+    });
+    // Floor the realised amplitude: a short chain can sample only a flat
+    // stretch of the sine, so scale (shape preserved) up to the seeded amp.
+    let arcMaxAbs = 0;
+    for (let i = 0; i < arcXs.length - 1; i += 1) {
+      arcMaxAbs = Math.max(arcMaxAbs, Math.abs(arcXs[i]));
+    }
+    const arcTarget = Math.max(2.8, arcAmp * 0.85);
+    const arcScale = arcMaxAbs > 0.01 && arcMaxAbs < arcTarget ? arcTarget / arcMaxAbs : 1;
+    platforms.forEach((platform, i) => {
+      platform.position[0] = clamp(arcXs[i] * arcScale, -7, 7);
+    });
+  } else if (pattern === 'vertical' && verticalSteps) {
+    const verticalStartTop = topOf(platforms[0]);
+    const floorTop = Math.max(minTop, verticalStartTop - 3);
+    let currentTop = verticalStartTop;
+    for (let i = 1; i < platforms.length; i += 1) {
+      let nextTop = currentTop + verticalSteps[i - 1];
+      if (nextTop > maxTop) nextTop = currentTop - Math.abs(verticalSteps[i - 1]);
+      if (nextTop < floorTop) nextTop = currentTop + Math.abs(verticalSteps[i - 1]);
+      nextTop = clamp(nextTop, minTop, maxTop);
+      platforms[i].position[1] = nextTop - SY / 2;
+      currentTop = nextTop;
+    }
+  } else if (pattern === 'gauntlet' && gauntletGapIndex >= 0) {
+    const gapA = platforms[gauntletGapIndex];
+    const gapB = platforms[gauntletGapIndex + 1];
+    const currentWidth =
+      gapA.position[2] - gapA.size[2] / 2 - (gapB.position[2] + gapB.size[2] / 2);
+    const widen = gauntletTargetWidth - currentWidth;
+    if (widen > 0) {
+      for (let i = gauntletGapIndex + 1; i < platforms.length; i += 1) {
+        platforms[i].position[2] -= widen;
+      }
+    }
+  }
+
+  // Moving platform spec: 'vertical' / 'gauntlet' stages in 1-based
+  // regionIndex >= 4 get exactly one mid-chain plank/log marked moving
+  // (never the first two or last two platforms). Checkpoint platforms are
+  // avoided when an alternative exists; if the eligible window holds no
+  // plank/log at all (e.g. stone/mushroom region pools), the chosen
+  // platform's kind becomes 'plank' (size/position unchanged).
+  if ((pattern === 'vertical' || pattern === 'gauntlet') && regionIndex >= 4) {
+    const checkpointIndices = new Set();
+    let previewCheckpointCount = 0;
+    if (regionIndex === 2) previewCheckpointCount = 1;
+    else if (regionIndex >= 3 && regionIndex <= 5) previewCheckpointCount = 1;
+    else if (regionIndex >= 6) previewCheckpointCount = platforms.length >= 9 ? 2 : 1;
+    if (previewCheckpointCount > 0 && platforms.length > 2) {
+      const picks =
+        previewCheckpointCount === 1
+          ? [Math.floor(platforms.length / 2)]
+          : [Math.floor(platforms.length / 3), Math.floor((2 * platforms.length) / 3)];
+      for (const pick of picks) {
+        checkpointIndices.add(clamp(pick, 1, platforms.length - 2));
+      }
+    }
+    const eligible = [];
+    for (let i = 2; i <= platforms.length - 3; i += 1) eligible.push(i);
+    const isMovableKind = (platform) => platform.kind === 'plank' || platform.kind === 'log';
+    let candidates = eligible.filter(
+      (i) => isMovableKind(platforms[i]) && !checkpointIndices.has(i),
+    );
+    if (candidates.length === 0) {
+      candidates = eligible.filter((i) => !checkpointIndices.has(i));
+    }
+    if (candidates.length === 0) {
+      candidates = eligible.filter((i) => isMovableKind(platforms[i]));
+    }
+    if (candidates.length === 0) candidates = eligible;
+    const chosenIndex = candidates[Math.floor(patternRng() * candidates.length)];
+    if (!isMovableKind(platforms[chosenIndex])) platforms[chosenIndex].kind = 'plank';
+    platforms[chosenIndex].moving = {
+      axis: 'x',
+      amplitude: randRange(patternRng, 1.2, 2.2),
+      speed: randRange(patternRng, 0.5, 0.9),
+      phase: randRange(patternRng, 0, Math.PI * 2),
+    };
+  }
+
   // Anchors: at least one above every gap, plus a second candidate on
   // some harder / wider gaps. Lifts are measured from platform centres;
   // because SY is uniform this also keeps the lift above top surfaces
@@ -543,6 +722,22 @@ export function getStageData(stageId) {
     const midZ = (edgeA + edgeB) / 2;
     const baseY = Math.max(a.position[1], b.position[1]);
     gaps.push({ a, b, edgeA, edgeB, midX, midZ, width });
+
+    if (pattern === 'gauntlet' && i - 1 === gauntletGapIndex) {
+      // Exactly two anchors over the widened gap, at its thirds.
+      const makeThirdAnchor = (frac) => ({
+        position: [
+          lerp(a.position[0], b.position[0], frac) + randRange(rng, -1.5, 1.5),
+          baseY + randRange(rng, anchorLiftMin, anchorLiftMax),
+          lerp(edgeA, edgeB, frac),
+        ],
+      });
+      const firstThird = makeThirdAnchor(1 / 3);
+      const secondThird = makeThirdAnchor(2 / 3);
+      anchors.push(firstThird, secondThird);
+      gapAnchors.push(firstThird);
+      continue;
+    }
 
     const anchor = {
       position: [
@@ -567,8 +762,14 @@ export function getStageData(stageId) {
     }
   }
 
-  // Collectibles: 3..6 per stage, ~70% over gaps on swing arcs.
-  const collectibleCount = randInt(rng, 3, 6);
+  // Collectibles: 3..6 per stage, ~70% over gaps on swing arcs. Branch
+  // stages reserve room for the optional-platform collectibles so the
+  // total (main + branch) stays <= 6.
+  let collectibleCount = randInt(rng, 3, 6);
+  if (branchPlan) {
+    const branchExtras = branchPlan.reduce((sum, entry) => sum + entry.collectibleCount, 0);
+    collectibleCount = Math.min(collectibleCount, Math.max(1, 6 - branchExtras));
+  }
   const overGapCount = Math.round(collectibleCount * 0.7);
   const collectibles = [];
   const pickCollectibleKind = () => {
@@ -723,20 +924,104 @@ export function getStageData(stageId) {
     wind = { x: round2(randRange(rng, -0.3, 0.3)), z: 0 };
   }
 
+  // Optional side / rest platforms (branch / gauntlet): inserted into the
+  // returned array immediately after their neighbouring main platform. All
+  // generation above used the pure main chain, so start / goal /
+  // checkpoints / bounce pads / hazards are unaffected; the main chain is
+  // the non-optional subsequence of `finalPlatforms`, in order.
+  let finalPlatforms = platforms;
+  const extraAnchors = [];
+  const extraCollectibles = [];
+  const insertionsAfter = new Map();
+  const addInsertion = (afterIndex, platform) => {
+    if (!insertionsAfter.has(afterIndex)) insertionsAfter.set(afterIndex, []);
+    insertionsAfter.get(afterIndex).push(platform);
+  };
+
+  if (pattern === 'branch' && branchPlan) {
+    for (const entry of branchPlan) {
+      const gap = gaps[entry.gapIndex];
+      const nearer = entry.nearerIsA ? gap.a : gap.b;
+      const kind = kindPool[Math.floor(patternRng() * kindPool.length)];
+      const [sx, sz] = platformSizeForKind(patternRng, kind);
+      const optTop = topOf(nearer) + randRange(patternRng, -0.6, 0.6);
+      const optPlatform = {
+        position: [
+          nearer.position[0] + entry.sideSign * entry.sideOffset,
+          optTop - SY / 2,
+          gap.midZ + randRange(patternRng, -0.8, 0.8),
+        ],
+        size: [sx, SY, sz],
+        kind,
+        rotY: randRange(patternRng, -0.14, 0.14),
+        optional: true,
+      };
+      addInsertion(platforms.indexOf(nearer), optPlatform);
+      extraAnchors.push({
+        position: [
+          optPlatform.position[0] + randRange(patternRng, -1, 1),
+          optTop + randRange(patternRng, 6, 10),
+          optPlatform.position[2] + randRange(patternRng, -1, 1),
+        ],
+      });
+      for (let c = 0; c < entry.collectibleCount; c += 1) {
+        const r = patternRng();
+        extraCollectibles.push({
+          position: [
+            optPlatform.position[0] +
+              randRange(patternRng, -1, 1) * Math.max(0, sx / 2 - 0.6),
+            optTop + randRange(patternRng, 1.2, 2.4),
+            optPlatform.position[2] +
+              randRange(patternRng, -1, 1) * Math.max(0, sz / 2 - 0.6),
+          ],
+          kind: r < 0.7 ? 'dew' : r < 0.85 ? 'berry' : 'seed',
+        });
+      }
+    }
+  }
+
+  if (pattern === 'gauntlet' && gauntletGapIndex >= 0) {
+    const restA = platforms[gauntletGapIndex];
+    const restB = platforms[gauntletGapIndex + 1];
+    const restTop = Math.min(topOf(restA), topOf(restB)) - 0.5;
+    const restPlatform = {
+      position: [
+        (restA.position[0] + restB.position[0]) / 2,
+        restTop - SY / 2,
+        (restA.position[2] - restA.size[2] / 2 + (restB.position[2] + restB.size[2] / 2)) / 2,
+      ],
+      size: [gauntletRestSize, SY, gauntletRestSize],
+      kind: gauntletRestKind,
+      rotY: randRange(patternRng, -0.14, 0.14),
+      optional: true,
+    };
+    addInsertion(gauntletGapIndex, restPlatform);
+  }
+
+  if (insertionsAfter.size > 0) {
+    finalPlatforms = [];
+    platforms.forEach((platform, index) => {
+      finalPlatforms.push(platform);
+      const inserted = insertionsAfter.get(index);
+      if (inserted) finalPlatforms.push(...inserted);
+    });
+  }
+
   return {
     id,
     name: stageName(id, regionIndex),
     regionIndex,
     regionName: region.name,
     difficulty,
+    pattern,
     start,
     goal,
     checkpoints,
-    platforms,
-    anchors,
+    platforms: finalPlatforms,
+    anchors: [...anchors, ...extraAnchors],
     hazards,
     bouncePads,
-    collectibles,
+    collectibles: [...collectibles, ...extraCollectibles],
     wind,
     length: Math.abs(goal.position[2]),
     theme: { ...region.theme },

@@ -4,6 +4,7 @@
 // the house + seated human scale gag. Deterministic per stage id.
 
 import * as THREE from 'three';
+import { platformColliders, makeEllipsoidCollider } from '../physics/PlatformShapes.js';
 
 // ---------------------------------------------------------------- seeded rand
 function mulberry32(a) {
@@ -316,28 +317,58 @@ function dotTexture() {
   return _dotTex;
 }
 
+// Soft radial edge mask for water hazard planes (alphaMap). White in the
+// centre fading to a transparent edge — encoded as white -> black because
+// alphaMap samples the green channel (1 = opaque, 0 = transparent).
+let _waterAlphaTex = null;
+function waterAlphaTexture() {
+  if (_waterAlphaTex) return _waterAlphaTex;
+  _waterAlphaTex = makeCanvasTexture(128, (ctx, s) => {
+    const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.55, 'rgba(255,255,255,1)');
+    g.addColorStop(0.85, 'rgba(128,128,128,1)');
+    g.addColorStop(1, 'rgba(0,0,0,1)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+  }, false);
+  return _waterAlphaTex;
+}
+
 // ------------------------------------------------------------ shared mats/geos
 const _matCache = new Map();
 function stdMat(color, opts = {}) {
-  const { roughness = 0.9, metalness = 0, emissive = 0x000000, emissiveIntensity = 1, flatShading = false } = opts;
+  const {
+    roughness = 0.9, metalness = 0, emissive = 0x000000, emissiveIntensity = 1,
+    flatShading = false, map = null, bumpMap = null, bumpScale = 1,
+  } = opts;
   const hex = color instanceof THREE.Color ? color.getHexString() : new THREE.Color(color).getHexString();
-  const key = `${hex}|${roughness}|${metalness}|${emissive}|${emissiveIntensity}|${flatShading ? 1 : 0}`;
+  // Key includes map/bump texture identity (uuid) so textured variants never
+  // collide with untextured ones; tint differences already differ via hex.
+  const key = `${hex}|${roughness}|${metalness}|${emissive}|${emissiveIntensity}|${flatShading ? 1 : 0}|${map ? map.uuid : ''}|${bumpMap ? bumpMap.uuid : ''}|${bumpScale}`;
   let m = _matCache.get(key);
   if (!m) {
-    m = new THREE.MeshStandardMaterial({ color, roughness, metalness, emissive, emissiveIntensity, flatShading });
+    const params = { color, roughness, metalness, emissive, emissiveIntensity, flatShading };
+    if (map) params.map = map;
+    if (bumpMap) { params.bumpMap = bumpMap; params.bumpScale = bumpScale; }
+    m = new THREE.MeshStandardMaterial(params);
     _matCache.set(key, m);
   }
   return m;
 }
 
-let _barkMat = null, _woodMat = null, _porchMat = null, _leafMat = null, _mushroomCapMat = null;
+// Mutable per-stage trunk tint (hex); buildStage sets it from theme.trunkTint
+// before any trees/platforms are built. barkMat goes through stdMat so a new
+// tint hex yields a fresh cached material while same-tint calls share one.
+let _trunkTintHex = 0x7a5a3a;
+let _woodMat = null, _porchMat = null, _leafMat = null, _mushroomCapMat = null;
 let _stoneMat = null, _logEndMat = null, _webMat = null;
-const barkMat = () => (_barkMat ??= new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: 0.95 }));
-const woodMat = () => (_woodMat ??= new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.9 }));
-const porchMat = () => (_porchMat ??= new THREE.MeshStandardMaterial({ map: woodTexture(), color: 0xb08a63, roughness: 0.92 }));
+const barkMat = () => stdMat(_trunkTintHex, { roughness: 0.95, map: barkTexture(), bumpMap: barkTexture(), bumpScale: 0.5 });
+const woodMat = () => (_woodMat ??= new THREE.MeshStandardMaterial({ map: woodTexture(), bumpMap: woodTexture(), bumpScale: 0.3, roughness: 0.9 }));
+const porchMat = () => (_porchMat ??= new THREE.MeshStandardMaterial({ map: woodTexture(), bumpMap: woodTexture(), bumpScale: 0.3, color: 0xb08a63, roughness: 0.92 }));
 const leafMat = () => (_leafMat ??= new THREE.MeshStandardMaterial({ map: leafTexture(), roughness: 0.85, side: THREE.DoubleSide }));
-const mushroomCapMat = () => (_mushroomCapMat ??= new THREE.MeshStandardMaterial({ map: mushroomTexture(), roughness: 0.75 }));
-const stoneMat = () => (_stoneMat ??= new THREE.MeshStandardMaterial({ map: stoneTexture(), roughness: 0.95 }));
+const mushroomCapMat = () => (_mushroomCapMat ??= new THREE.MeshStandardMaterial({ map: mushroomTexture(), bumpMap: mushroomTexture(), bumpScale: 0.3, roughness: 0.75 }));
+const stoneMat = () => (_stoneMat ??= new THREE.MeshStandardMaterial({ map: stoneTexture(), bumpMap: stoneTexture(), bumpScale: 0.35, roughness: 0.95 }));
 const logEndMat = () => (_logEndMat ??= new THREE.MeshStandardMaterial({ map: logEndTexture(), roughness: 0.9 }));
 const webMat = () => (_webMat ??= new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32, depthWrite: false }));
 
@@ -388,6 +419,8 @@ export class WorldBuilder {
     this._goalHead = null;
     this._goalLight = null;
     this._human = null;
+    this._regionIndex = 0;
+    this._leafSpeedMul = 1;
     this._leafBounds = null;
     this._dummy = new THREE.Object3D();
     this._tmpV = new THREE.Vector3();
@@ -615,7 +648,7 @@ export class WorldBuilder {
   // Small side mushrooms sprouting from a mushroom platform's stem/cap rim.
   _tinySideMushrooms(pg, p, rand) {
     const [sx, sy, sz] = p.size;
-    const n = 2 + Math.floor(rand() * 2);
+    const n = 2 + Math.floor(rand() * 2) + (this._regionIndex === 1 ? 2 : 0);
     for (let i = 0; i < n; i++) {
       const tiny = new THREE.Group();
       const h = rr(rand, 0.25, 0.45);
@@ -699,7 +732,8 @@ export class WorldBuilder {
       const root = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1.9, 7), barkMat());
       root.position.set(0.75, 0.3, 0);
       root.rotation.z = -1.05;
-      root.scale.set(1, rr(rand, 0.8, 1.25), 0.7);
+      const rootMul = this._regionIndex === 6 ? 1.45 : 1;
+      root.scale.set(rootMul, rr(rand, 0.8, 1.25) * rootMul, 0.7 * rootMul);
       root.castShadow = root.receiveShadow = true;
       holder.add(root);
       g.add(holder);
@@ -820,7 +854,7 @@ export class WorldBuilder {
 
   _glowMushroomCluster(parent, x, y, z, rand) {
     const stemMat = stdMat(0xe9f2e4, { roughness: 0.85 });
-    const glowMat = stdMat(0x9fffe9, { roughness: 0.4, emissive: 0x53f2d0, emissiveIntensity: 1.7 });
+    const glowMat = stdMat(0x9fffe9, { roughness: 0.4, emissive: 0x53f2d0, emissiveIntensity: 1.05 });
     const n = 3 + Math.floor(rand() * 3);
     for (let i = 0; i < n; i++) {
       const h = rr(rand, 0.3, 0.75);
@@ -829,7 +863,7 @@ export class WorldBuilder {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, h, 8), stemMat);
       stem.position.y = h / 2;
       const cap = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), glowMat);
-      cap.scale.set(h * 0.55, h * 0.34, h * 0.55);
+      cap.scale.set(h * 0.45, h * 0.3, h * 0.45);
       cap.position.y = h;
       cap.rotation.z = rr(rand, -0.2, 0.2);
       m.add(stem, cap);
@@ -886,6 +920,7 @@ export class WorldBuilder {
       sprout.rotation.z = -0.9;
       g.add(sprout);
     }
+    g.scale.setScalar(0.78); // dew/berry/seed read oversized at 1.0
     g.userData.basePos = position.clone();
     g.userData.phase = rand() * Math.PI * 2;
     return g;
@@ -1117,6 +1152,7 @@ export class WorldBuilder {
     human.add(neck);
 
     // legs seated: thighs forward (+Z), shins down to feet on the porch
+    let armL = null, armR = null;
     for (const s of [-1, 1]) {
       const hip = new THREE.Vector3(s * 0.3, 0.62, 0.12);
       const knee = new THREE.Vector3(s * 0.36, 0.66, 1.0);
@@ -1128,17 +1164,25 @@ export class WorldBuilder {
       foot.position.set(s * 0.38, 0.09, 1.26);
       foot.castShadow = true;
       human.add(foot);
-      // arms resting: shoulder -> elbow -> hands on knees
+      // arms resting: shoulder -> elbow -> hands on knees. Built in a group
+      // pivoted at the shoulder (rotation 0 = original pose) so Game can
+      // rotate armR/armL for a wave without moving the shoulder joint.
       const shoulder = new THREE.Vector3(s * 0.52, 1.95, 0.08);
       const elbow = new THREE.Vector3(s * 0.64, 1.28, 0.42);
       const hand = new THREE.Vector3(s * 0.37, 0.82, 0.94);
-      limbBetween(human, shoulder, elbow, 0.135, sweater);
-      limbBetween(human, elbow, hand, 0.11, sweater);
+      const armGroup = new THREE.Group();
+      armGroup.position.copy(shoulder);
+      human.add(armGroup);
+      const elbowRel = elbow.clone().sub(shoulder);
+      const handRel = hand.clone().sub(shoulder);
+      limbBetween(armGroup, new THREE.Vector3(0, 0, 0), elbowRel, 0.135, sweater);
+      limbBetween(armGroup, elbowRel, handRel, 0.11, sweater);
       const handMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skin);
       handMesh.scale.set(1, 0.62, 1.25);
-      handMesh.position.copy(hand);
+      handMesh.position.copy(handRel);
       handMesh.castShadow = true;
-      human.add(handMesh);
+      armGroup.add(handMesh);
+      if (s === 1) armR = armGroup; else armL = armGroup;
     }
 
     // head on a neck pivot so it can turn toward the player
@@ -1181,7 +1225,7 @@ export class WorldBuilder {
     human.add(headGroup);
 
     human.scale.setScalar(1.18);
-    this._human = { group: human, headGroup, torso, baseHeadY: headGroup.position.y, yaw: 0, pitch: 0 };
+    this._human = { group: human, headGroup, torso, armR, armL, baseHeadY: headGroup.position.y, yaw: 0, pitch: 0 };
     return { house, human, wall };
   }
 
@@ -1202,6 +1246,8 @@ export class WorldBuilder {
     );
     this.scene.background = new THREE.Color(theme.skyColor);
     this.scene.fog = new THREE.Fog(theme.fogColor, theme.fogNear, theme.fogFar);
+    // Must be set before any trees/platforms are built (barkMat reads it).
+    _trunkTintHex = toColor(theme.trunkTint, 0x7a5a3a).getHex();
 
     const group = new THREE.Group();
     this.group = group;
@@ -1214,6 +1260,8 @@ export class WorldBuilder {
     const collectiblesData = stage.collectibles || [];
     const checkpointsData = stage.checkpoints || [];
     const regionIndex = stage.regionIndex ?? 0;
+    this._regionIndex = regionIndex;
+    this._leafSpeedMul = regionIndex === 7 ? 1.6 : 1;
 
     const topOf = (p) => p.position[1] + p.size[1] / 2;
     let minTopY = Infinity, maxTopY = -Infinity;
@@ -1261,7 +1309,7 @@ export class WorldBuilder {
     const anchorTrunkSpots = [];
 
     // ------------------------------------------------------------ ground/depth
-    const groundRadius = Math.max(maxX - minX, maxZ - minZ) * 0.75 + 22;
+    const groundRadius = (Math.max(maxX - minX, maxZ - minZ) * 0.75 + 22) * 2;
     const groundMat = this._trackMat(new THREE.MeshStandardMaterial({ map: groundTexture(), color: 0x9db98a, roughness: 1 }));
     const ground = new THREE.Mesh(new THREE.CircleGeometry(groundRadius, 48), groundMat);
     ground.rotation.x = -Math.PI / 2;
@@ -1332,25 +1380,30 @@ export class WorldBuilder {
     }
     for (const t of treeInfos) this._fernsAt(group, t.x, groundY + 0.1, t.z, 6, rand, fernMaterial);
 
+    // Soft AO blob shadows grounding each giant tree (shared material).
+    const aoMat = this._trackMat(new THREE.MeshBasicMaterial({
+      map: dotTexture(), color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false,
+    }));
+    for (const t of treeInfos) {
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(rr(rand, 2.2, 3.4), 24), aoMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(t.x, groundY + 0.05, t.z);
+      disc.renderOrder = 2;
+      disc.userData.noShadow = true;
+      group.add(disc);
+    }
+
     // ------------------------------------------------------------ platforms
     for (const p of platforms) {
       const pg = this._buildPlatform(p, rand, palette);
       group.add(pg);
       platformGroups.push(pg);
-      const rot = p.rotY || 0;
-      const cos = Math.abs(Math.cos(rot)), sin = Math.abs(Math.sin(rot));
-      const ex = (p.size[0] * cos + p.size[2] * sin) / 2 + 0.18;
-      const ez = (p.size[0] * sin + p.size[2] * cos) / 2 + 0.18;
-      colliders.push({
-        min: new THREE.Vector3(p.position[0] - ex, p.position[1] - p.size[1] / 2, p.position[2] - ez),
-        max: new THREE.Vector3(p.position[0] + ex, p.position[1] + p.size[1] / 2, p.position[2] + ez),
-        kind: 'solid',
-      });
+      for (const c of platformColliders(p)) colliders.push(c);
       if (p.kind === 'mushroom') this._tinySideMushrooms(pg, p, rand);
     }
 
-    // region 9/10 dressing on platforms: fences, pots, watering cans
-    if (regionIndex >= 8) {
+    // region 9/10 (and Garden Edge) dressing on platforms: fences, pots, cans
+    if (regionIndex >= 8 || regionIndex === 0) {
       let potsPlaced = 0;
       let cansPlaced = 0;
       platforms.forEach((p, idx) => {
@@ -1374,10 +1427,10 @@ export class WorldBuilder {
       });
     }
 
-    // twilight region (index 5): glowing mushroom clusters
-    if (regionIndex === 5 && platforms.length) {
+    // twilight region (index 5): glowing mushroom clusters (not on the spawn platform)
+    if (regionIndex === 5 && platforms.length > 1) {
       for (let i = 0; i < 5; i++) {
-        const p = pick(rand, platforms);
+        const p = pick(rand, platforms.slice(1));
         this._glowMushroomCluster(
           group,
           p.position[0] + rr(rand, -p.size[0] / 3, p.size[0] / 3),
@@ -1407,12 +1460,12 @@ export class WorldBuilder {
       padGroup.add(cushion);
       group.add(padGroup);
       this._bounceAnim.push({ mesh: padGroup, phase: rand() * Math.PI * 2 });
-      colliders.push({
-        min: new THREE.Vector3(pos.x - size[0] / 2 - 0.1, pos.y - size[1] / 2, pos.z - size[2] / 2 - 0.1),
-        max: new THREE.Vector3(pos.x + size[0] / 2 + 0.1, pos.y + size[1] / 2, pos.z + size[2] / 2 + 0.1),
-        kind: 'bounce',
-        strength: bp.strength,
-      });
+      colliders.push(makeEllipsoidCollider(
+        pos,
+        new THREE.Vector3(size[0] / 2 + 0.1, size[1] / 2, size[2] / 2 + 0.1),
+        'bounce',
+        bp.strength,
+      ));
     }
 
     // ------------------------------------------------------------ anchors: branch through every point
@@ -1428,6 +1481,7 @@ export class WorldBuilder {
       branch.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
       branch.castShadow = true;
       group.add(branch);
+      occluders.push(branch);
 
       const trunkEnd = anchorPos.clone().addScaledVector(dir, -branchLen / 2);
       const trunkGeo = jitterByPosition(new THREE.CylinderGeometry(0.3, 0.5, 7.5, 10, 3), 0.05, rand);
@@ -1443,12 +1497,33 @@ export class WorldBuilder {
       const tip = anchorPos.clone().addScaledVector(dir, branchLen / 2);
       this._leafCluster(group, tip.clone().add(new THREE.Vector3(0, 0.45, 0)), 1.25, rand, palette);
       this._leafCluster(group, anchorPos.clone().add(new THREE.Vector3(rr(rand, -0.4, 0.4), 0.55, rr(rand, -0.4, 0.4))), 0.9, rand, palette);
+
+      // Deep Forest / Ancient: a hanging vine at the branch tip.
+      if (regionIndex === 2 || regionIndex === 6) {
+        const vineLen = rr(rand, 1.4, 2.6);
+        const vine = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, vineLen, 6), barkMat());
+        vine.position.set(tip.x, tip.y - vineLen / 2, tip.z);
+        vine.castShadow = true;
+        group.add(vine);
+        const vineLeafMat = stdMat(0x5d8f3e, { roughness: 0.9 });
+        for (let i = 0; i < 2; i++) {
+          const blob = blobMesh(vineLeafMat, rand, 0.15, 10, 8);
+          blob.scale.set(0.42, 0.26, 0.42);
+          blob.position.set(
+            tip.x + rr(rand, -0.18, 0.18),
+            tip.y - vineLen + rr(rand, -0.08, 0.12),
+            tip.z + rr(rand, -0.18, 0.18),
+          );
+          group.add(blob);
+        }
+      }
     });
     for (const spot of anchorTrunkSpots) {
       this._fernsAt(group, spot.x, spot.y - 5.6, spot.z, 3, rand, fernMaterial);
     }
 
     // ------------------------------------------------------------ hazards
+    let waterfallPlaced = false;
     for (const hz of hazardsData) {
       const pos = V3(hz.position);
       const size = hz.size || [3, 0.4, 3];
@@ -1467,6 +1542,7 @@ export class WorldBuilder {
         this._waterTextures.push(wtex);
         const wmat = this._trackMat(new THREE.MeshStandardMaterial({
           map: wtex,
+          alphaMap: waterAlphaTexture(),
           color: theme.waterColor,
           transparent: true,
           opacity: 0.8,
@@ -1476,7 +1552,7 @@ export class WorldBuilder {
           emissiveIntensity: 0.15,
           depthWrite: false,
         }));
-        const plane = new THREE.Mesh(new THREE.PlaneGeometry(size[0], size[2]), wmat);
+        const plane = new THREE.Mesh(new THREE.PlaneGeometry(size[0] * 1.15, size[2] * 1.15), wmat);
         plane.rotation.x = -Math.PI / 2;
         plane.position.copy(pos);
         plane.userData.noShadow = true;
@@ -1490,6 +1566,35 @@ export class WorldBuilder {
         foam.userData.noShadow = true;
         foam.renderOrder = 4;
         group.add(foam);
+        // Streamlands: one waterfall sheet hanging off the far (-Z) edge of
+        // the first water hazard (top 3 above hazard centre, height 6).
+        if (regionIndex === 4 && !waterfallPlaced) {
+          waterfallPlaced = true;
+          const ftex = waterTexture().clone();
+          ftex.wrapS = THREE.RepeatWrapping;
+          ftex.wrapT = THREE.RepeatWrapping;
+          ftex.repeat.set(2, 3);
+          ftex.needsUpdate = true;
+          this._disposableTextures.add(ftex);
+          this._waterTextures.push(ftex);
+          const fmat = this._trackMat(new THREE.MeshStandardMaterial({
+            map: ftex,
+            color: theme.waterColor,
+            transparent: true,
+            opacity: 0.75,
+            roughness: 0.2,
+            metalness: 0.1,
+            emissive: theme.waterColor,
+            emissiveIntensity: 0.15,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }));
+          const fall = new THREE.Mesh(new THREE.PlaneGeometry(size[0], 6), fmat);
+          fall.position.set(pos.x, pos.y, pos.z - size[2] / 2);
+          fall.userData.noShadow = true;
+          fall.renderOrder = 3;
+          group.add(fall);
+        }
       } else if (hz.kind === 'thorns') {
         const thornGroup = new THREE.Group();
         thornGroup.position.copy(pos);
@@ -1891,6 +1996,8 @@ export class WorldBuilder {
       startPosition: startPos,
       startYaw: stage.start && typeof stage.start.yaw === 'number' ? stage.start.yaw : 0,
       occluders,
+      platformGroups,
+      human: this._human,
     };
   }
 
@@ -1927,7 +2034,7 @@ export class WorldBuilder {
       const list = this._fallLeavesData;
       for (let i = 0; i < list.length; i++) {
         const d = list[i];
-        d.y -= d.fall * step;
+        d.y -= d.fall * step * (this._leafSpeedMul || 1);
         d.x += Math.sin(t * 1.8 + d.phase) * step * 0.7;
         d.z += Math.cos(t * 1.5 + d.phase) * step * 0.5;
         d.rx += d.spin * step;

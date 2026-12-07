@@ -46,13 +46,12 @@ export function applyRopeConstraint(position, velocity, anchor, ropeLength) {
  *
  * @returns {{anchor: THREE.Vector3, index: number, score: number} | null}
  */
-export function findBestAnchor(origin, aimDir, anchors, maxRange = 52) {
-  let best = null;
-  let bestScore = Infinity;
+export function findBestAnchor(origin, aimDir, anchors, maxRange = 52, isBlocked = null) {
   // Raycast along the aim direction: each anchor is tested as a target
   // point around the ray (perpendicular distance + along-ray distance),
   // which yields its angular deviation from the shot line.
   _aimRay.set(origin, aimDir);
+  const candidates = [];
   for (let i = 0; i < anchors.length; i++) {
     const a = anchors[i];
     _toAnchor.copy(a).sub(origin);
@@ -69,12 +68,16 @@ export function findBestAnchor(origin, aimDir, anchors, maxRange = 52) {
     // Lower score is better: aim deviation dominates, distance mildly,
     // and higher anchors get a bonus (more swing room below them).
     const score = angleDeg * 2 + dist * 0.35 - elevation * 24;
-    if (score < bestScore) {
-      bestScore = score;
-      best = { anchor: a, index: i, score };
-    }
+    candidates.push({ anchor: a, index: i, score });
   }
-  return best;
+  candidates.sort((x, y) => x.score - y.score);
+  // Obstruction awareness: skip anchors whose line from the spider is
+  // blocked by solid geometry (trunks, platforms, house) — the web may
+  // not pass through substantial objects to reach a hidden anchor.
+  for (const c of candidates) {
+    if (!isBlocked || !isBlocked(origin, c.anchor)) return c;
+  }
+  return null;
 }
 
 const _aimRay = new THREE.Ray();

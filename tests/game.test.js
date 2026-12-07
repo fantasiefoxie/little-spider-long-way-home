@@ -4,6 +4,10 @@ import { getStageData, REGIONS, TOTAL_STAGES } from '../src/levels/LevelData.js'
 import { applyRopeConstraint, findBestAnchor } from '../src/physics/SwingPhysics.js';
 import { resolveCollisions, buildSpatialGrid, intersectsSegment } from '../src/physics/CollisionSystem.js';
 import { SpiderController } from '../src/player/SpiderController.js';
+import { platformColliders, surfaceHeightAt } from '../src/physics/PlatformShapes.js';
+import { groundHeightAt } from '../src/physics/CollisionSystem.js';
+import { ThirdPersonCamera } from '../src/camera/ThirdPersonCamera.js';
+import { defaultSave, recordComplete, totalDew } from '../src/game/GameState.js';
 import * as THREE2 from 'three';
 
 describe('LevelData — 100 stages, data-driven', () => {
@@ -182,5 +186,222 @@ describe('Animation FSM', () => {
     ctl.victoryMode = true;
     ctl.update(1 / 60, input, world);
     expect(ctl.mode).toBe('victory');
+  });
+});
+
+describe('PlatformShapes — surface fidelity', () => {
+  const log = { position: [0, 2, 0], size: [3, 0.8, 5], kind: 'log', rotY: 0 };
+  const rock = { position: [10, 2, 0], size: [4, 0.8, 4], kind: 'rock', rotY: 0 };
+  const mushroom = { position: [20, 2, 0], size: [4.4, 0.8, 4.4], kind: 'mushroom', rotY: 0 };
+
+  it('log surface follows the cylinder: high at centreline, lower at the sides', () => {
+    const [c] = platformColliders(log);
+    expect(c.shape.type).toBe('cylinder');
+    const rad = Math.min(3, 5) * 0.5; // 1.5
+    // Along Z axis (sz > sx): lg yaw π/2 maps local +X (fat end) to world −Z.
+    const atFatCentre = surfaceHeightAt(c, 0, -2.4);
+    const atThinCentre = surfaceHeightAt(c, 0, 2.4);
+    expect(atFatCentre).toBeCloseTo(2 + rad * 1.04, 1);
+    expect(atThinCentre).toBeCloseTo(2 + rad * 0.62, 1);
+    const atEdge = surfaceHeightAt(c, rad * 0.8, 0);
+    expect(atEdge).toBeLessThan(atFatCentre);
+    expect(surfaceHeightAt(c, rad * 1.2, 0)).toBeNull();
+  });
+
+  it('rock ellipsoid: dome height falls off toward the rim, no flat invisible top', () => {
+    const [c] = platformColliders(rock);
+    expect(c.shape.type).toBe('ellipsoid');
+    const centre = surfaceHeightAt(c, 10, 0);
+    const rim = surfaceHeightAt(c, 10 + 1.8, 0); // dx/rx = 0.9
+    expect(centre).toBeCloseTo(2.4, 5);
+    expect(rim).toBeLessThan(centre - 0.15);
+    expect(surfaceHeightAt(c, 10 + 2.2, 0)).toBeNull();
+  });
+
+  it('mushroom emits stem box + cap ellipsoid with cap top matching the mesh', () => {
+    const cols = platformColliders(mushroom);
+    expect(cols).toHaveLength(2);
+    const cap = cols.find((c) => c.shape?.type === 'ellipsoid');
+    expect(cap).toBeTruthy();
+    const capTop = surfaceHeightAt(cap, 20, 0);
+    expect(capTop).toBeCloseTo(2 + 0.38, 2); // py - 0.4 + 0.496 - 0.02 + 0.304 ≈ py + 0.38
+  });
+
+  it('groundHeightAt is shape-aware across kinds', () => {
+    const all = [...platformColliders(log), ...platformColliders(rock), ...platformColliders(mushroom)];
+    expect(groundHeightAt(0, 0, all)).toBeGreaterThan(3); // log centreline, not the old box top (2.4)
+    expect(groundHeightAt(100, 100, all)).toBeNull();
+  });
+
+  it('sphere lands on an ellipsoid dome and rests on the curved surface', () => {
+    const [rockCol] = platformColliders(rock);
+    const box3 = new THREE.Box3(rockCol.min, rockCol.max);
+    box3.kind = 'solid'; box3.shape = rockCol.shape;
+    const pos = new THREE.Vector3(10, 2.2, 0); // sphere centre 2.7 vs surface 2.4: overlapping
+    const vel = new THREE.Vector3(0, -4, 0);
+    const res = resolveCollisions(pos, vel, [box3]);
+    expect(res.grounded).toBe(true);
+    // Feet rest at surfaceTop(2.4) + radius(0.45) - halfHeight(0.5) = 2.35
+    expect(pos.y).toBeCloseTo(2.35, 1);
+    expect(res.groundBox).toBe(box3);
+  });
+
+  it('sphere lands on a log cylinder following its rounded top', () => {
+    const [logCol] = platformColliders(log);
+    const box3 = new THREE.Box3(logCol.min, logCol.max);
+    box3.kind = 'solid'; box3.shape = logCol.shape;
+    const pos = new THREE.Vector3(0, 3.1, 0); // centre 3.6 vs log surface ~3.245: overlapping
+    const vel = new THREE.Vector3(0, -6, 0);
+    const res = resolveCollisions(pos, vel, [box3]);
+    expect(res.grounded).toBe(true);
+    // Interpolated radius at t=0.5 ≈ rad*0.83=1.245; top ≈ 2+1.245=3.245; feet ≈ 3.245-0.05
+    expect(pos.y).toBeCloseTo(3.19, 1);
+  });
+});
+
+describe('Web line-of-sight', () => {
+  it('skips a blocked best anchor and takes the next visible one', () => {
+    const origin = new THREE.Vector3(0, 0, 0);
+    const aim = new THREE.Vector3(0, 0.2, -1).normalize();
+    const near = new THREE.Vector3(0, 8, -10);
+    const far = new THREE.Vector3(0, 10, -22);
+    const hit = findBestAnchor(origin, aim, [near, far], 52, (a, b) => b === near);
+    expect(hit.anchor.equals(far)).toBe(true);
+    expect(findBestAnchor(origin, aim, [near, far], 52, () => true)).toBeNull();
+  });
+});
+
+describe('Camera occlusion', () => {
+  it('pulls the camera in front of an occluder instead of clipping through it', () => {
+    globalThis.document = globalThis.document || { addEventListener() {}, pointerLockElement: null };
+    const canvas = { addEventListener() {} };
+    const cam = new THREE2.PerspectiveCamera(62, 1.6, 0.1, 320);
+    const rig = new ThirdPersonCamera(cam, canvas);
+    const target = new THREE2.Vector3(0, 1, 0);
+    // Yaw 2π = camera behind at +Z, looking toward -Z (the gameplay spawn view).
+    rig.reset(target, Math.PI * 2);
+    const openDist = cam.position.distanceTo(target);
+    // Big solid trunk between spider and the usual camera spot (+Z behind).
+    const trunk = new THREE2.Mesh(new THREE2.BoxGeometry(5, 8, 3));
+    trunk.position.set(0, 3, 4.2);
+    trunk.updateMatrixWorld(true);
+    // Let the camera settle into the occluded spot over several frames.
+    for (let i = 0; i < 40; i++) rig.update(0.016, target, new THREE2.Vector3(), [], [trunk]);
+    const occludedDist = cam.position.distanceTo(target);
+    expect(openDist).toBeGreaterThan(7.5);
+    expect(occludedDist).toBeLessThan(openDist - 1.5);
+    expect(occludedDist).toBeGreaterThan(2);
+  });
+});
+
+describe('All-100 stage validation (QP02 patterns)', () => {
+  const topOf = (p) => p.position[1] + p.size[1] / 2;
+  const insideFootprint = (pos, p) =>
+    Math.abs(pos[0] - p.position[0]) <= p.size[0] / 2 + 0.6 &&
+    Math.abs(pos[2] - p.position[2]) <= p.size[2] / 2 + 0.6;
+
+  it('every stage has a pattern; chain is the majority; new patterns all appear', () => {
+    const counts = {};
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      expect(['chain', 'arc', 'vertical', 'branch', 'gauntlet']).toContain(s.pattern);
+      counts[s.pattern] = (counts[s.pattern] || 0) + 1;
+    }
+    expect(counts.chain).toBeGreaterThan(40);
+    for (const k of ['arc', 'vertical', 'branch', 'gauntlet']) expect(counts[k]).toBeGreaterThanOrEqual(3);
+  });
+
+  it('start/goal sit on real surfaces; main-chain gaps have anchor coverage', () => {
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const main = s.platforms.filter((p) => !p.optional);
+      expect(main.length).toBeGreaterThanOrEqual(3);
+      // Support: shape-aware surface exists under start and goal.
+      const cols = main.flatMap((p) => platformColliders(p));
+      expect(cols.some((c) => surfaceHeightAt(c, s.start.position[0], s.start.position[2]) !== null)).toBe(true);
+      expect(cols.some((c) => surfaceHeightAt(c, s.goal.position[0], s.goal.position[2]) !== null)).toBe(true);
+      expect(insideFootprint(s.start.position, main[0])).toBe(true);
+      expect(insideFootprint(s.goal.position, main[main.length - 1])).toBe(true);
+      // Anchor coverage per main-chain gap (gauntlet gaps get two).
+      for (let i = 0; i < main.length - 1; i++) {
+        const a = main[i], b = main[i + 1];
+        const midZ = (a.position[2] + b.position[2]) / 2;
+        const gap = Math.abs(a.position[2] - b.position[2]) - a.size[2] / 2 - b.size[2] / 2;
+        const nearAnchors = s.anchors.filter((an) =>
+          Math.abs(an.position[2] - midZ) < Math.max(6, gap / 2) &&
+          an.position[1] > Math.max(topOf(a), topOf(b)) + 3);
+        if (gap > 16) expect(nearAnchors.length).toBeGreaterThanOrEqual(2);
+        else if (gap > 5) expect(nearAnchors.length).toBeGreaterThanOrEqual(1);
+      }
+      // Checkpoints/collectibles/hazards sanity.
+      for (const cp of s.checkpoints) expect(main.some((p) => insideFootprint(cp.position, p))).toBe(true);
+      expect(s.collectibles.length).toBeGreaterThanOrEqual(3);
+      expect(s.collectibles.length).toBeLessThanOrEqual(6);
+      for (const hz of s.hazards) {
+        expect(insideFootprint(hz.position, main[0])).toBe(false);
+        expect(insideFootprint(hz.position, main[main.length - 1])).toBe(false);
+      }
+    }
+  });
+
+  it('moving platforms: at most one per stage, plank/log, mid-chain only', () => {
+    let movingStages = 0;
+    for (let id = 1; id <= 100; id++) {
+      const s = getStageData(id);
+      const main = s.platforms.filter((p) => !p.optional);
+      const moving = s.platforms.filter((p) => p.moving);
+      expect(moving.length).toBeLessThanOrEqual(1);
+      if (moving.length) {
+        movingStages++;
+        const m = moving[0];
+        expect(['plank', 'log']).toContain(m.kind);
+        const idx = main.indexOf(m);
+        expect(idx).toBeGreaterThanOrEqual(2);
+        expect(idx).toBeLessThanOrEqual(main.length - 3);
+        expect(m.moving.amplitude).toBeGreaterThan(0);
+        expect(m.moving.speed).toBeGreaterThan(0);
+      }
+    }
+    expect(movingStages).toBeGreaterThanOrEqual(8);
+  });
+
+  it('difficulty emerges progressively (later regions harder on average)', () => {
+    const means = [];
+    for (let r = 0; r < 10; r++) {
+      let sum = 0;
+      for (let i = 1; i <= 10; i++) sum += getStageData(r * 10 + i).difficulty;
+      means.push(sum / 10);
+    }
+    expect(means[9]).toBeGreaterThan(means[0] + 2);
+    expect(means[4]).toBeGreaterThan(means[0]);
+  });
+
+  it('stage 1 remains the gentle handcrafted tutorial', () => {
+    const s = getStageData(1);
+    expect(s.pattern).toBe('chain');
+    expect(s.platforms).toHaveLength(4);
+    expect(s.hazards).toHaveLength(0);
+    expect(s.platforms.some((p) => p.moving)).toBe(false);
+  });
+});
+
+describe('Save validation', () => {
+  it('unlocks monotonically and counts dew without duplicates', () => {
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    };
+    const save = defaultSave();
+    recordComplete(save, 5, [0, 2, 2, 5]);
+    expect(save.unlockedStage).toBe(6);
+    expect(save.completed).toEqual([5]);
+    expect(totalDew(save)).toBe(3);
+    recordComplete(save, 3, [1]);
+    expect(save.unlockedStage).toBe(6); // never decreases
+    expect(totalDew(save)).toBe(4);
+    recordComplete(save, 100, []);
+    expect(save.unlockedStage).toBe(100);
   });
 });
