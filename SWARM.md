@@ -248,6 +248,12 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Protocol/recording docs**: `docs/HP02_*.md` ×6 (diagnostic, environment, 45–90min protocol A–G, recording guide, verification matrix, final delivery). Decision: **READY WITH KNOWN LIMITATIONS** (physical click + OBS recording await the human session).
 - **Integrity**: 83/83 tests retained, build passes, zero `src/` diff vs WD10. Started-by-script server path verified via `PLAYTEST_PORT` (node-spawned Vite tree terminated via `taskkill /T`; port down post-run; verifier round 2 PASS on fixes).
 
+## HP03 — First Human Playtest (branch `hp03-first-human-playtest`, base `4590144`, docs only)
+
+- **Outcome: BLOCKED — HUMAN SESSION NOT CONDUCTED.** No human participant is available in the agent execution environment; per HP03 rules no automated traces were substituted and no reactions/timings invented. All mechanics classified BLOCKED/NOT OBSERVED; zero participant observations recorded.
+- **Readiness re-verified:** `playtest:verify` all-true on this branch (hold/jump/lock/aim/attach/reel −1.6/tick), tests 83/83, build passes, zero `src/` diff vs WD10.
+- **Deliverables:** `docs/HP03_*.md` ×5 (session report + operator checklist appendix, empty-by-design observation register with infrastructure record separated, issue register HP03-001 evaluation-blocker, mechanic evaluation, next-milestone rec: staffed HP03-EXEC session; freeze all tuning until human evidence exists).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
