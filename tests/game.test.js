@@ -1160,6 +1160,52 @@ describe('WD07 — grounded world & lower layer', () => {
   });
 });
 
+describe('WD08 — forest detailing', () => {
+  const _ctx2d = new Proxy({}, {
+    get: (t, k) => {
+      if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (k === 'measureText') return () => ({ width: 0 });
+      if (typeof k === 'string') return () => {};
+      return undefined;
+    },
+    set: () => true,
+  });
+  const stubCanvas = () => {
+    if (typeof globalThis.document === 'undefined') {
+      globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => _ctx2d, toDataURL: () => '' }) };
+    }
+  };
+
+  it('every sampled stage carries the full detail set, deterministically', async () => {
+    stubCanvas();
+    const { WorldBuilder } = await import('../src/world/WorldBuilder.js');
+    const { LevelManager } = await import('../src/levels/LevelManager.js');
+    const scene = new THREE.Scene();
+    const lm = new LevelManager(scene, new WorldBuilder(scene));
+    for (const sid of [1, 13, 50, 100]) {
+      const rt = lm.load(sid, { dew: {} });
+      const d = rt.forestDetail;
+      expect(d.grass, `stage ${sid} grass`).toBeGreaterThanOrEqual(900);
+      expect(d.flowers, `stage ${sid} flowers`).toBeGreaterThanOrEqual(140);
+      expect(d.shrubs, `stage ${sid} shrubs`).toBeGreaterThanOrEqual(10);
+      expect(d.logs, `stage ${sid} logs`).toBeGreaterThanOrEqual(3);
+      expect(d.rocks, `stage ${sid} rocks`).toBeGreaterThanOrEqual(8);
+      expect(d.roots, `stage ${sid} roots`).toBeGreaterThanOrEqual(6);
+      expect(d.litter, `stage ${sid} litter`).toBeGreaterThanOrEqual(260);
+      // WD07 invariants still hold alongside the detail.
+      expect(rt.colliders.filter((c) => c.kind === 'ground')).toHaveLength(1);
+      expect(rt.hidingSpots).toHaveLength(3);
+      lm.dispose();
+    }
+    // Deterministic: rebuilding the same stage yields identical counts.
+    const a = lm.load(13, { dew: {} }).forestDetail;
+    lm.dispose();
+    const b = lm.load(13, { dew: {} }).forestDetail;
+    lm.dispose();
+    expect(b).toEqual(a);
+  });
+});
+
 describe('QP05 — sign variety', () => {
   it('every region has at least six unique sign lines', async () => {
     const { SIGNS } = await import('../src/narrative/StoryData.js');

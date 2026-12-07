@@ -1351,6 +1351,7 @@ export class WorldBuilder {
     const anchorTrunkSpots = [];
     const hidingSpots = []; // WD07 ground-layer leaf piles (stealth cover)
     const steppingLogs = []; // WD07 intermediate root-logs (recovery steps)
+    const forestDetail = { grass: 0, flowers: 0, shrubs: 0, logs: 0, rocks: 0, roots: 0, litter: 0 };
 
     // ------------------------------------------------------------ ground/depth
     const groundRadius = (Math.max(maxX - minX, maxZ - minZ) * 0.75 + 22) * 2;
@@ -1530,7 +1531,8 @@ export class WorldBuilder {
 
     // QP03 ground litter: instanced fallen leaves around tree bases / stage bounds.
     {
-      const COUNT = 170;
+      const COUNT = 260;
+      forestDetail.litter = COUNT;
       const litter = new THREE.InstancedMesh(litterGeom(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), COUNT);
       litter.userData.noShadow = true;
       litter.receiveShadow = true;
@@ -1620,7 +1622,7 @@ export class WorldBuilder {
 
     // QP03 pebbles near platform bases on the ground.
     {
-      const COUNT = 36;
+      const COUNT = 54;
       const pebbles = new THREE.InstancedMesh(pebbleGeom(), stdMat(0x8a8d84, { roughness: 0.95, flatShading: true }), COUNT);
       pebbles.userData.noShadow = true;
       const dummy = this._dummy;
@@ -1648,6 +1650,166 @@ export class WorldBuilder {
       pebbles.instanceMatrix.needsUpdate = true;
       if (typeof pebbles.computeBoundingSphere === 'function') pebbles.computeBoundingSphere();
       group.add(pebbles);
+    }
+
+    // WD08 forest detailing: instanced grass/flowers + ground shrubs,
+    // fallen logs, rock clusters, root arches. Visual only (no colliders),
+    // deterministic from the stage rand, edge/tree-biased so the playable
+    // line stays readable. Counts exposed on runtime.forestDetail.
+    {
+      const dummy = this._dummy;
+      const edgeXZ = () => {
+        const side = rand() < 0.5 ? -1 : 1;
+        return {
+          x: cx + side * rr(rand, halfW * 0.3, halfW + 3),
+          z: rr(rand, minZ - 2, maxZ + 2),
+        };
+      };
+      const treeXZ = (rMin, rMax) => {
+        if (!treeInfos.length) return edgeXZ();
+        const t = pick(rand, treeInfos);
+        const ang = rand() * Math.PI * 2;
+        const rad = rr(rand, rMin, rMax);
+        return { x: t.x + Math.cos(ang) * rad, z: t.z + Math.sin(ang) * rad };
+      };
+
+      // Grass tufts (instanced cones, per-instance greens).
+      {
+        const COUNT = 900;
+        forestDetail.grass = COUNT;
+        const geo = new THREE.ConeGeometry(0.1, 0.55, 5);
+        geo.translate(0, 0.26, 0);
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+        this._disposableMats.add(mat);
+        const grass = new THREE.InstancedMesh(geo, mat, COUNT);
+        grass.userData.noShadow = true;
+        grass.receiveShadow = true;
+        const cols = [0x5d9c3e, 0x74b84d, 0x4a7d33, 0x8fce5e].map((c) => new THREE.Color(c));
+        for (let i = 0; i < COUNT; i++) {
+          const { x, z } = rand() < 0.55 ? treeXZ(0.7, 4) : { x: rr(rand, cx - halfW - 4, cx + halfW + 4), z: rr(rand, cz - halfL - 4, cz + halfL + 4) };
+          const s = rr(rand, 0.7, 1.6);
+          dummy.position.set(x, groundY + 0.02, z);
+          dummy.rotation.set(rr(rand, -0.18, 0.18), rand() * Math.PI * 2, rr(rand, -0.18, 0.18));
+          dummy.scale.set(s, s * rr(rand, 0.8, 1.3), s);
+          dummy.updateMatrix();
+          grass.setMatrixAt(i, dummy.matrix);
+          grass.setColorAt(i, pick(rand, cols));
+        }
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        grass.instanceMatrix.needsUpdate = true;
+        if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
+        if (typeof grass.computeBoundingSphere === 'function') grass.computeBoundingSphere();
+        grass.frustumCulled = true;
+        group.add(grass);
+      }
+
+      // Flower heads sprinkled in the grass (instanced, bright colours).
+      {
+        const COUNT = 140;
+        forestDetail.flowers = COUNT;
+        const geo = new THREE.SphereGeometry(0.06, 6, 5);
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+        this._disposableMats.add(mat);
+        const flowers = new THREE.InstancedMesh(geo, mat, COUNT);
+        flowers.userData.noShadow = true;
+        const cols = [0xffb7d5, 0xffe27a, 0xffffff, 0xc9a0ff, 0xff9d7a].map((c) => new THREE.Color(c));
+        for (let i = 0; i < COUNT; i++) {
+          const { x, z } = rand() < 0.6 ? treeXZ(0.8, 4.5) : edgeXZ();
+          dummy.position.set(x, groundY + rr(rand, 0.12, 0.22), z);
+          dummy.rotation.set(0, 0, 0);
+          const s = rr(rand, 0.8, 1.4);
+          dummy.scale.set(s, s * 0.7, s);
+          dummy.updateMatrix();
+          flowers.setMatrixAt(i, dummy.matrix);
+          flowers.setColorAt(i, pick(rand, cols));
+        }
+        dummy.scale.set(1, 1, 1);
+        flowers.instanceMatrix.needsUpdate = true;
+        if (flowers.instanceColor) flowers.instanceColor.needsUpdate = true;
+        if (typeof flowers.computeBoundingSphere === 'function') flowers.computeBoundingSphere();
+        flowers.frustumCulled = true;
+        group.add(flowers);
+      }
+
+      // Ground shrubs: blob triples hugging tree bases and stage edges.
+      {
+        const COUNT = 10;
+        forestDetail.shrubs = COUNT;
+        for (let i = 0; i < COUNT; i++) {
+          const { x, z } = rand() < 0.6 ? treeXZ(1.4, 3) : edgeXZ();
+          const shrub = new THREE.Group();
+          shrub.position.set(x, groundY, z);
+          shrub.rotation.y = rand() * Math.PI * 2;
+          for (let j = 0; j < 3; j++) {
+            const b = new THREE.Mesh(silBlobGeom(), pick(rand, palette.moss));
+            const s = rr(rand, 0.55, 1.05);
+            b.scale.set(s, s * rr(rand, 0.5, 0.7), s * rr(rand, 0.8, 1.1));
+            b.position.set(rr(rand, -0.4, 0.4), b.scale.y * 0.55, rr(rand, -0.4, 0.4));
+            b.rotation.y = rand() * Math.PI * 2;
+            b.castShadow = b.receiveShadow = true;
+            shrub.add(b);
+          }
+          group.add(shrub);
+        }
+      }
+
+      // Fallen logs lying off the main line.
+      {
+        const COUNT = 3;
+        forestDetail.logs = COUNT;
+        for (let i = 0; i < COUNT; i++) {
+          const { x, z } = edgeXZ();
+          const len = rr(rand, 4, 7);
+          const r = rr(rand, 0.32, 0.5);
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.12, len, 9), barkMat());
+          log.rotation.order = 'YXZ';
+          log.rotation.y = rand() * Math.PI * 2;
+          log.rotation.z = Math.PI / 2;
+          log.position.set(x, groundY + r * 0.82, z);
+          log.castShadow = log.receiveShadow = true;
+          group.add(log);
+        }
+      }
+
+      // Rock clusters at the stage edges.
+      {
+        const CLUSTERS = 8;
+        const rockMat = stdMat(0x84887c, { roughness: 0.95, flatShading: true });
+        for (let i = 0; i < CLUSTERS; i++) {
+          const { x, z } = edgeXZ();
+          const n = 1 + Math.floor(rand() * 3);
+          for (let j = 0; j < n; j++) {
+            forestDetail.rocks++;
+            const r = rr(rand, 0.22, 0.6);
+            const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), rockMat);
+            rock.position.set(
+              x + rr(rand, -0.7, 0.7),
+              groundY + r * 0.42,
+              z + rr(rand, -0.7, 0.7),
+            );
+            rock.scale.y = rr(rand, 0.55, 0.8);
+            rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+            rock.castShadow = rock.receiveShadow = true;
+            group.add(rock);
+          }
+        }
+      }
+
+      // Root arches gripping the soil at tree bases.
+      {
+        const COUNT = 6;
+        for (let i = 0; i < COUNT && treeInfos.length; i++) {
+          forestDetail.roots++;
+          const t = pick(rand, treeInfos);
+          const arch = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.11, 6, 12, Math.PI), barkMat());
+          const ang = rand() * Math.PI * 2;
+          arch.position.set(t.x + Math.cos(ang) * 0.95, groundY + 0.02, t.z + Math.sin(ang) * 0.95);
+          arch.rotation.y = rand() * Math.PI * 2;
+          arch.castShadow = arch.receiveShadow = true;
+          group.add(arch);
+        }
+      }
     }
 
     // region 9/10 (and Garden Edge) dressing on platforms: fences, pots, cans
@@ -2493,6 +2655,7 @@ export class WorldBuilder {
       groundY,
       hidingSpots,
       steppingLogs,
+      forestDetail,
     };
   }
 

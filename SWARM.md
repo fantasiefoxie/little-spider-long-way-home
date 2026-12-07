@@ -215,6 +215,11 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Batch F recovery**: pad launch vy+12.4 ✓, ground→step1 jump ✓, reel-climb to upper airspace ✓; step2→platform final hop **partial** (bot landing precision; documented). **Batch G**: camera y-clamp ≥ groundY+0.5.
 - **Tests 71/71** (+5 WD07 incl. LevelManager integration w/ canvas stub). **100-stage live matrix clean** (ground/steps/spots/pad everywhere, 0 console errors). Docs: `docs/WORLD_DESIGN_PASS_07_*.md` ×7.
 
+## World Design Pass 08 (branch `world-design-pass-08`, base `8dc37d6`)
+
+- **Forest detailing** (WorldBuilder, visual-only, seeded): 900 instanced grass tufts + 140 flowers (2 draw calls, no shadows), 10 ground shrubs, 3 fallen logs, 8 rock clusters (8–24 rocks), 6 root arches per stage; litter 170→260, pebbles 36→54. Edge/tree-biased placement keeps routes readable; counts on `runtime.forestDetail`.
+- **Tests 72/72** (+1 WD08 detail-set/determinism over stages 1/13/50/100). Build passes. Live: stage-13 ground screenshot with new dressing; spot loads clean, fall-to-ground intact. Report: `docs/WORLD_DESIGN_PASS_08_FOREST_DETAIL_REPORT.md`.
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
