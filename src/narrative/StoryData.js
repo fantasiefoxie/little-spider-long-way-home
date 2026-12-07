@@ -45,16 +45,16 @@ export const CHAPTERS = [
 
 // Environmental sign texts (converted from the QP LORE toasts), region-indexed 0..9.
 export const SIGNS = [
-  ['A tiny carved sign: “the garden was home, once.”', 'Someone left the gate open. The forest is so big…', 'Home smells like warm rain and baked bread.'],
-  ['Giant mushrooms, pulsing softly. Home for someone, maybe.', 'A dewdrop the size of a pearl. Breakfast!', 'The grove hums a low, sleepy tune.'],
-  ['Roots older than the house. Older than the garden.', 'High webs sparkle between the branches.', 'Something vast and gentle lives up there.'],
-  ['A fallen giant, now a bridge for the small.', 'Moss cushions every landing here.', 'The forest makes room for those who pass kindly.'],
-  ['The stream remembers every stone it carries.', 'Best not to swim. Little spiders, big rivers.', 'Waterfall song: home lies past the sound of it.'],
-  ['Glowing caps light the way for night wanderers.', 'Fireflies spell out a word you almost know.', 'It is dark here, but never lonely.'],
-  ['This tree was already ancient when the house was built.', 'A hollow big enough for a whole village of beetles.', 'Up, up — the roots remember the sky.'],
-  ['The wind here carries scents of… somewhere familiar.', 'Treetops like islands in a green sea.', 'Just beyond the canopy: a fence. A garden. Home.'],
-  ['A garden fork, enormous as a fallen bridge.', 'Familiar things, grown strange by distance.', 'A watering can. A path. A gate latch painted blue.'],
-  ['You know this porch. You know these sounds.', 'Someone is waiting. Someone always was.', 'Home.'],
+  ['A tiny carved sign: “the garden was home, once.”', 'Someone left the gate open. The forest is so big…', 'Home smells like warm rain and baked bread.', 'Paint flakes slowly off the fence pickets.', 'Ants carry crumbs like little harvest flags.', 'The fence is taller than the whole sky was.'],
+  ['Giant mushrooms, pulsing softly. Home for someone, maybe.', 'A dewdrop the size of a pearl. Breakfast!', 'The grove hums a low, sleepy tune.', 'Spores drift like slow green snow.', 'A snail leaves a silver road behind it.', 'Someone swept the fallen leaves into a nest here.'],
+  ['Roots older than the house. Older than the garden.', 'High webs sparkle between the branches.', 'Something vast and gentle lives up there.', 'Canopy shadow, cool as a cellar.', 'Roots knit the dark together, below and above.', 'A woodpecker drums somewhere far off.'],
+  ['A fallen giant, now a bridge for the small.', 'Moss cushions every landing here.', 'The forest makes room for those who pass kindly.', 'Ring-counts older than anyone who walks here now.', 'Moss pillows the fallen timber soft.', 'Beetles hold parliament in the bark.'],
+  ['The stream remembers every stone it carries.', 'Best not to swim. Little spiders, big rivers.', 'Waterfall song: home lies past the sound of it.', 'Pebbles polished by a thousand springs.', 'Dragonflies stitch the air above the water.', 'The far bank smells of rain on the way.'],
+  ['Glowing caps light the way for night wanderers.', 'Fireflies spell out a word you almost know.', 'It is dark here, but never lonely.', 'First stars, early and shy.', 'Moth dust settles gold on the bark.', 'Warm air rises from the darkening grass.'],
+  ['This tree was already ancient when the house was built.', 'A hollow big enough for a whole village of beetles.', 'Up, up — the roots remember the sky.', 'Carved initials, softened over by time.', 'The trunk remembers being a whole forest.', 'An owl heartbeats somewhere in the branches.'],
+  ['The wind here carries scents of… somewhere familiar.', 'Treetops like islands in a green sea.', 'Just beyond the canopy: a fence. A garden. Home.', 'Clouds below, level with your feet.', 'Birdsong traded for wind-song, up here.', 'The home-smell is stronger here: warm wood and rain.'],
+  ['A garden fork, enormous as a fallen bridge.', 'Familiar things, grown strange by distance.', 'A watering can. A path. A gate latch painted blue.', 'Wheel ruts big as rivers, long abandoned.', 'A button the size of a cartwheel rests here.', 'The gate latch is painted the wrong blue — unmistakably hers.'],
+  ['You know this porch. You know these sounds.', 'Someone is waiting. Someone always was.', 'Home.', 'The porch boards creak in the same place.', 'Her footsteps, worn into the wood like a path.', 'Almost there. Almost home.'],
 ];
 
 // Authored actor/enemy placements per stage (see schema note above).

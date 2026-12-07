@@ -1007,6 +1007,34 @@ describe('NP03 — narrative integrity invariants', () => {
   });
 });
 
+describe('QP05 — sign variety', () => {
+  it('every region has at least six unique sign lines', async () => {
+    const { SIGNS } = await import('../src/narrative/StoryData.js');
+    expect(SIGNS).toHaveLength(10);
+    for (const [i, lines] of SIGNS.entries()) {
+      expect(lines.length, `region ${i}`).toBeGreaterThanOrEqual(6);
+      expect(new Set(lines).size, `region ${i} unique`).toBe(lines.length);
+    }
+  });
+
+  it('different flowers on one stage show different lines; repeats cycle', async () => {
+    const { NarrativeDirector } = await import('../src/narrative/NarrativeDirector.js');
+    const story = defaultStory();
+    const texts = [];
+    const director = new NarrativeDirector(story, {
+      onDialogue: (id, extra) => { if (extra?.signText) texts.push(extra.signText); },
+      onSave: () => {},
+    });
+    director.bindStage(5, null);
+    director.interact({ kind: 'sign', flowerIndex: 0 });
+    director.interact({ kind: 'sign', flowerIndex: 1 });
+    director.interact({ kind: 'sign', flowerIndex: 2 });
+    expect(new Set(texts).size).toBe(3);
+    director.interact({ kind: 'sign', flowerIndex: 0 });
+    expect(texts[3]).not.toBe(texts[0]);
+  });
+});
+
 describe('Save validation', () => {
   it('unlocks monotonically and counts dew without duplicates', () => {
     const store = new Map();

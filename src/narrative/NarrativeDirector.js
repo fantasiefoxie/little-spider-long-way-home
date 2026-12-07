@@ -144,7 +144,7 @@ export class NarrativeDirector {
       const key = `${this.stageId}:${target.flowerIndex}`;
       const used = this._signUse.get(key) || 0;
       this._signUse.set(key, used + 1);
-      const text = lines[(used + this.stageId) % lines.length];
+      const text = lines[(used + this.stageId + (target.flowerIndex || 0)) % lines.length];
       if (this.cb.onDialogue) this.cb.onDialogue(null, { signText: text });
       return true;
     }

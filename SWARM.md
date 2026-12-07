@@ -192,6 +192,12 @@ Baseline: `docs/quality-pass-02-baseline.md` (14/14 tests, build ok, 8 stage scr
 - **Tests**: 64/64 (4 new NP03 invariants: no dead flags, every tree reachable, memory conditions satisfiable, enemy placements >3u from start/goal). Build passes. Live-verified 30/35/40/89 beats.
 - **Verifier: PASS** (independent data recomputation vs `630aec7`, live dead-flag consumers, protected-system spot checks: terminal nodes, dual scouts, light anchors, silk restore, finale variants, locking, corrupt boot).
 
+## Quality Pass 05 (branch `quality-pass-05`, base `9c544dc`)
+
+- **Sign variety**: `SIGNS` 3→6 unique lines/region (30 new flavour lines, no new canon); fixed sign index ignoring `flowerIndex` (different flowers on a stage now show different lines). `NarrativeDirector` one-line change.
+- **Full live load matrix**: all 100 stages loaded via `startStage` in-browser — all reached `playing`, zero exceptions/console errors; enemy + NPC counts match authored placements everywhere (incl. NP03 additions 30/40/89, dual scouts 21/75/80).
+- **Tests**: 66/66 (+2 sign invariants). Build passes. Report: `docs/quality-pass-05-report.md`. Stages loaded/counted live, not hand-traversed (QP04 validator still owns reachability).
+
 ## Evidence log
 - `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
 - `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
