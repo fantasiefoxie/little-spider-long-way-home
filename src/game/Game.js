@@ -1,0 +1,1003 @@
+import * as THREE from 'three';
+import { Spider } from '../player/Spider.js';
+import { SpiderController } from '../player/SpiderController.js';
+import { ThirdPersonCamera } from '../camera/ThirdPersonCamera.js';
+import { WorldBuilder } from '../world/WorldBuilder.js';
+import { LevelManager } from '../levels/LevelManager.js';
+import { AudioManager } from '../audio/AudioManager.js';
+import { UI } from '../ui/UI.js';
+import { loadSave, writeSave, recordComplete, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
+import { findBestAnchor } from '../physics/SwingPhysics.js';
+import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
+import { getStageData } from '../levels/LevelData.js';
+
+const LORE = [
+  ['A tiny carved sign: "the garden was home, once."', 'Someone left the gate open. The forest is so big…', 'Home smells like warm rain and baked bread.'],
+  ['Giant mushrooms, pulsing softly. Home for someone, maybe.', 'A dewdrop the size of a pearl. Breakfast!', 'The grove hums a low, sleepy tune.'],
+  ['Roots older than the house. Older than the garden.', 'High webs sparkle between the branches.', 'Something vast and gentle lives up there.'],
+  ['A fallen giant, now a bridge for the small.', 'Moss cushions every landing here.', 'The forest makes room for those who pass kindly.'],
+  ['The stream remembers every stone it carries.', 'Best not to swim. Little spiders, big rivers.', 'Waterfall song: home lies past the sound of it.'],
+  ['Glowing caps light the way for night wanderers.', 'Fireflies spell out a word you almost know.', 'It is dark here, but never lonely.'],
+  ['This tree was already ancient when the house was built.', 'A hollow big enough for a whole village of beetles.', 'Up, up — the roots remember the sky.'],
+  ['The wind here carries scents of… somewhere familiar.', 'Treetops like islands in a green sea.', 'Just beyond the canopy: a fence. A garden. Home.'],
+  ['A garden fork, enormous as a fallen bridge.', 'Familiar things, grown strange by distance.', 'A watering can. A path. A gate latch painted blue.'],
+  ['You know this porch. You know these sounds.', 'Someone is waiting. Someone always was.', 'Home.'],
+];
+
+const SUN_DIRS = {
+  morning: new THREE.Vector3(-0.55, 0.75, -0.35),
+  afternoon: new THREE.Vector3(0.45, 0.8, -0.3),
+  evening: new THREE.Vector3(0.75, 0.38, 0.25),
+  twilight: new THREE.Vector3(-0.3, 0.3, 0.6),
+  night: new THREE.Vector3(0.2, 0.5, 0.4),
+};
+
+export class Game {
+  constructor(container) {
+    this.container = container;
+    this.save = loadSave();
+    this.state = 'title'; // title | playing | paused | completing | complete
+    this.stageId = this.save.lastStage || 1;
+    this.sessionDew = new Set();
+    this.respawnPoint = new THREE.Vector3();
+    this._suppressLockPause = false;
+    this._stepTimer = 0;
+    this._loreCooldown = new Map();
+    this._elapsed = 0;
+    // Fixed-timestep machinery + game-feel timers.
+    this._accumulator = 0;
+    this._hitStop = 0;
+    this._grace = 0; // post-respawn i-frames
+    this.renderPos = new THREE.Vector3();
+    this.frameStats = { input: 0, physics: 0, update: 0, render: 0, total: 0 };
+
+    this._initRenderer();
+    this._initScene();
+    this._initActors();
+    this._initUI();
+    this._initInput();
+    this._buildParticles();
+    this._loadStage(this.stageId, { backdrop: true });
+    this.ui.showTitle(this.save);
+    this._bindKeys();
+
+    // Debug/testing hooks + autoplay for screenshots & automated playtests.
+    window.__game = this;
+    if (new URLSearchParams(location.search).has('debug')) {
+      this._debugEl = document.createElement('pre');
+      this._debugEl.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:70;background:rgba(16,26,16,.82);color:#ffe9b0;font:12px/1.5 monospace;padding:8px 10px;border-radius:8px;pointer-events:none;white-space:pre';
+      document.body.appendChild(this._debugEl);
+    }
+    const params = new URLSearchParams(location.search);
+    if (params.has('stage')) this.stageId = THREE.MathUtils.clamp(parseInt(params.get('stage')) || 1, 1, 100);
+    if (params.has('autoplay')) {
+      this.startStage(this.stageId);
+    }
+
+    this.clock = new THREE.Clock();
+    this.renderer.setAnimationLoop(() => this._loop());
+  }
+
+  // ---------------------------------------------------------------- setup
+  _initRenderer() {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.container.appendChild(this.renderer.domElement);
+    this._applyQuality(this.save.quality || 'high');
+    window.addEventListener('resize', () => this._resize());
+  }
+
+  _applyQuality(q) {
+    this.save.quality = q;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const settings = {
+      high: { dpr: Math.min(dpr, 2), shadow: 2048 },
+      medium: { dpr: Math.min(dpr, 1.5), shadow: 1024 },
+      low: { dpr: 1, shadow: 1024 },
+    }[q] || { dpr, shadow: 2048 };
+    this.renderer.setPixelRatio(settings.dpr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    if (this.sun) {
+      this.sun.shadow.mapSize.set(settings.shadow, settings.shadow);
+      if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+    }
+  }
+
+  _resize() {
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this._updateParticleScale();
+  }
+
+  _initScene() {
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x9fd4a8);
+    // Gradient sky dome (top colour per region, warm hazy horizon).
+    this.skyUniforms = {
+      topColor: { value: new THREE.Color(0x87bfe8) },
+      horizonColor: { value: new THREE.Color(0xd9eecb) },
+      uTime: { value: 0 },
+    };
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(280, 24, 14),
+      new THREE.ShaderMaterial({
+        uniforms: this.skyUniforms,
+        side: THREE.BackSide,
+        depthWrite: false,
+        vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+        fragmentShader: 'uniform vec3 topColor; uniform vec3 horizonColor; uniform float uTime; varying vec3 vP; void main(){ vec3 n = normalize(vP); float h = clamp(n.y * 1.6 + 0.12, 0.0, 1.0); float band = sin(n.y * 90.0 + sin(atan(n.z, n.x) * 3.0 + uTime * 0.05) * 1.5) * 0.012; vec3 col = mix(horizonColor, topColor, pow(h, 0.75)) + band; gl_FragColor = vec4(col, 1.0); }',
+      }),
+    );
+    skyDome.frustumCulled = false;
+    this.scene.add(skyDome);
+    this.skyDome = skyDome;
+    // Far plane as tight as the view allows (fog ends ~140u) for depth precision.
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 320);
+
+    this.hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5d7a45, 0.85);
+    this.scene.add(this.hemi);
+    this.ambient = new THREE.AmbientLight(0xffe9c4, 0.25);
+    this.scene.add(this.ambient);
+
+    this.sun = new THREE.DirectionalLight(0xffe3b3, 2.2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const s = 60;
+    this.sun.shadow.camera.left = -s; this.sun.shadow.camera.right = s;
+    this.sun.shadow.camera.top = s; this.sun.shadow.camera.bottom = -s;
+    this.sun.shadow.camera.near = 1; this.sun.shadow.camera.far = 180;
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.camera.updateProjectionMatrix();
+    this.scene.add(this.sun);
+    this.scene.add(this.sun.target);
+    this.sunDir = SUN_DIRS.morning.clone();
+
+    // Warm bounce fill from below-opposite for the GI approximation feel.
+    this.fill = new THREE.DirectionalLight(0xffd9a8, 0.35);
+    this.fill.position.set(-30, -10, 40);
+    this.scene.add(this.fill);
+  }
+
+  _initActors() {
+    this.spider = new Spider();
+    this.scene.add(this.spider.group);
+    this.controller = new SpiderController(this.spider.group);
+    this.camCtrl = new ThirdPersonCamera(this.camera, this.renderer.domElement);
+    this.camCtrl.setSensitivity(this.save.sensitivity || 1);
+
+    // Web visuals: taut cylinder + sagging line + miss tracer.
+    this.webGroup = new THREE.Group();
+    const webMat = new THREE.MeshBasicMaterial({ color: 0xfffdf2, transparent: true, opacity: 0.95 });
+    this.webCylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1, 6), webMat);
+    this.webBlob = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), webMat);
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 3), 3));
+    this.webLine = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xfffdf2, transparent: true, opacity: 0.85 }));
+    this.missMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 });
+    this.missCylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 5), this.missMat);
+    this.webGroup.add(this.webCylinder, this.webBlob, this.webLine, this.missCylinder);
+    this.webCylinder.visible = this.webLine.visible = this.webBlob.visible = this.missCylinder.visible = false;
+    this.scene.add(this.webGroup);
+    this._missTimer = 0;
+
+    // Fade overlay for respawn/stage transitions.
+    this.fadeEl = document.createElement('div');
+    this.fadeEl.style.cssText = 'position:fixed;inset:0;background:#101a10;opacity:0;pointer-events:none;transition:opacity .18s;z-index:60';
+    document.body.appendChild(this.fadeEl);
+
+    this._footPlantY = new Array(8).fill(null);
+    this._footBases = this.spider.footBases();
+    this.audio = new AudioManager();
+    this.audio.setMuted(!!this.save.muted);
+    this.worldBuilder = new WorldBuilder(this.scene);
+    this.levels = new LevelManager(this.scene, this.worldBuilder);
+  }
+
+  _initUI() {
+    const on = (name) => () => {
+      this.audio.init();
+      this.audio.sfx('click');
+    };
+    this.ui = new UI({
+      onPlay: () => { on()(); this.ui.hideAll(); this.startStage(1, { fresh: true }); },
+      onContinue: () => { on()(); this.ui.hideAll(); this.startStage(this.save.lastStage || 1); },
+      onSelectStage: (id) => { on()(); this.ui.hideLevelSelect(); this.ui.hidePause(); this.startStage(id); },
+      onRestart: () => { on()(); this.ui.hidePause(); this._reloadStage(); },
+      onResume: () => { on()(); this.ui.hidePause(); this.resume(); },
+      onQuitToTitle: () => { on()(); this.ui.hidePause(); this.ui.hideLevelSelect(); this.quitToTitle(); },
+      onNextStage: () => { on()(); this.startStage(Math.min(TOTAL_STAGES, this.stageId + 1)); },
+      onReplayStage: () => { on()(); this._reloadStage(); },
+      onOpenLevels: () => { on()(); this.ui.showLevelSelect(this.save); },
+      onBackFromLevels: () => {
+        on()(); this.ui.hideLevelSelect();
+        if (this.state === 'paused') this.ui.showPause();
+        else if (this.state === 'title') this.ui.showTitle(this.save);
+      },
+      onSetMuted: (m) => { this.save.muted = m; writeSave(this.save); this.audio.init(); this.audio.setMuted(m); this.ui.setMuted(m); },
+      onSetQuality: (q) => { this._applyQuality(q); writeSave(this.save); },
+      onSetSensitivity: (v) => { this.save.sensitivity = v; this.camCtrl.setSensitivity(v); writeSave(this.save); },
+    });
+    this.ui.setMuted(!!this.save.muted);
+  }
+
+  _initInput() {
+    this.keys = new Set();
+    this.mouseDown = false;
+    const canvas = this.renderer.domElement;
+
+    canvas.addEventListener('click', () => {
+      this.audio.init();
+      if (this.state === 'playing' && document.pointerLockElement !== canvas) this._requestLock();
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === canvas;
+      if (!locked && this.state === 'playing' && !this._suppressLockPause) {
+        // Esc pressed (browser exits lock) — show pause, release web.
+        this.controller.releaseWeb(false);
+        this.mouseDown = false;
+        this.state = 'paused';
+        this.ui.showPause();
+        this.audio.setSwing(0);
+      }
+      if (locked) this._suppressLockPause = false;
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || this.state !== 'playing') return;
+      if (document.pointerLockElement !== canvas) return; // need lock for aiming
+      this.audio.init();
+      this.mouseDown = true;
+      this._tryAttachWeb();
+    });
+    document.addEventListener('mouseup', (e) => {
+      if (e.button !== 0) return;
+      if (this.mouseDown && this.controller.swinging) {
+        this.controller.releaseWeb(false);
+        this.audio.sfx('webRelease');
+      }
+      this.mouseDown = false;
+    });
+
+    document.addEventListener('wheel', (e) => {
+      if (this.state !== 'playing') return;
+      if (this.controller.swinging) {
+        const dir = Math.sign(e.deltaY);
+        this.controller.reel(dir * 1.6);
+        this.camCtrl.reelMode = true;
+        setTimeout(() => { this.camCtrl.reelMode = false; }, 120);
+      }
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'playing') {
+        this._suppressLockPause = true;
+        document.exitPointerLock?.();
+        this.state = 'paused';
+        this.ui.showPause();
+      }
+    });
+  }
+
+  _bindKeys() {
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') e.preventDefault();
+      this.keys.add(e.code);
+      this.audio.init();
+      if (this.state === 'playing') {
+        if (e.code === 'Space' && !e.repeat) {
+          if (this.controller.swinging) {
+            this.controller.releaseWeb(true);
+            this.audio.sfx('webRelease');
+            this.audio.sfx('jump');
+          }
+          this._jumpQueued = true;
+        }
+        if (e.code === 'KeyE' && !e.repeat) this._tryInteract();
+        if (e.code === 'KeyP') this.pauseGame();
+        if (e.code === 'Escape' && document.pointerLockElement !== this.renderer.domElement) this.pauseGame();
+      } else if (this.state === 'paused' && (e.code === 'KeyP' || e.code === 'Escape')) {
+        this.resume();
+      }
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+  }
+
+  _requestLock() {
+    const canvas = this.renderer.domElement;
+    if (document.pointerLockElement !== canvas) {
+      this._suppressLockPause = false;
+      const p = canvas.requestPointerLock?.();
+      if (p && p.catch) p.catch(() => {});
+    }
+  }
+
+  _exitLock(suppress = true) {
+    this._suppressLockPause = suppress;
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  // ------------------------------------------------------------ particles
+  // Pooled particle system (preallocated, reused forever): per-particle
+  // size/alpha life curves and drag, driven by a tiny fragment shader.
+  _buildParticles() {
+    const MAX = 400;
+    this._pMax = MAX;
+    this._pPos = new Float32Array(MAX * 3);
+    this._pCol = new Float32Array(MAX * 3);
+    this._pVel = new Float32Array(MAX * 3);
+    this._pLife = new Float32Array(MAX);
+    this._pMaxLife = new Float32Array(MAX);
+    this._pBaseSize = new Float32Array(MAX);
+    this._pSize = new Float32Array(MAX);
+    this._pAlpha = new Float32Array(MAX);
+    for (let i = 0; i < MAX; i++) this._pPos[i * 3 + 1] = -999;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this._pPos, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(this._pCol, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(this._pSize, 1));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(this._pAlpha, 1));
+    this.particleMat = new THREE.ShaderMaterial({
+      uniforms: { uScale: { value: 600 } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: [
+        'attribute float aSize;', 'attribute float aAlpha;', 'attribute vec3 aColor;',
+        'uniform float uScale;', 'varying float vA;', 'varying vec3 vC;',
+        'void main(){ vA = aAlpha; vC = aColor;',
+        ' vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+        ' gl_PointSize = aSize * uScale / max(0.1, -mv.z);',
+        ' gl_Position = projectionMatrix * mv; }',
+      ].join('\n'),
+      fragmentShader: [
+        'varying float vA;', 'varying vec3 vC;',
+        'void main(){',
+        ' float d = length(gl_PointCoord - 0.5);',
+        ' float a = smoothstep(0.5, 0.08, d) * vA;',
+        ' if (a < 0.01) discard;',
+        ' gl_FragColor = vec4(vC, a); }',
+      ].join('\n'),
+    });
+    this.particlePoints = new THREE.Points(geo, this.particleMat);
+    this.particlePoints.frustumCulled = false;
+    this.particlePoints.renderOrder = 10;
+    this.scene.add(this.particlePoints);
+    this._pCursor = 0;
+    this._updateParticleScale();
+  }
+
+  _updateParticleScale() {
+    if (!this.particleMat) return;
+    const h = this.renderer.domElement.height || window.innerHeight;
+    this.particleMat.uniforms.uScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(31)));
+  }
+
+  burst(position, colorHex, count = 18, speed = 4, up = 3) {
+    // Pool-exhaustion visibility: warn instead of silently overwriting live particles.
+    let alive = 0;
+    for (let i = 0; i < this._pMax; i++) if (this._pLife[i] > 0) alive++;
+    if (alive > this._pMax - count) console.warn(`[particles] pool near exhaustion: ${alive}/${this._pMax} alive`);
+    const c = new THREE.Color(colorHex);
+    for (let n = 0; n < count; n++) {
+      const i = this._pCursor;
+      this._pCursor = (this._pCursor + 1) % this._pMax;
+      this._pPos[i * 3] = position.x; this._pPos[i * 3 + 1] = position.y; this._pPos[i * 3 + 2] = position.z;
+      const th = Math.random() * Math.PI * 2;
+      const sp = speed * (0.4 + Math.random() * 0.8);
+      this._pVel[i * 3] = Math.cos(th) * sp;
+      this._pVel[i * 3 + 1] = Math.random() * up;
+      this._pVel[i * 3 + 2] = Math.sin(th) * sp;
+      this._pCol[i * 3] = c.r; this._pCol[i * 3 + 1] = c.g; this._pCol[i * 3 + 2] = c.b;
+      const life = 0.6 + Math.random() * 0.7;
+      this._pLife[i] = life;
+      this._pMaxLife[i] = life;
+      this._pBaseSize[i] = 0.13 + Math.random() * 0.13;
+      this._pSize[i] = this._pBaseSize[i];
+      this._pAlpha[i] = 0;
+    }
+    const attrs = this.particlePoints.geometry.attributes;
+    attrs.position.needsUpdate = true;
+    attrs.aColor.needsUpdate = true;
+    attrs.aSize.needsUpdate = true;
+    attrs.aAlpha.needsUpdate = true;
+  }
+
+  _updateParticles(dt) {
+    let any = false;
+    const drag = Math.max(0, 1 - 2.4 * dt);
+    for (let i = 0; i < this._pMax; i++) {
+      if (this._pLife[i] <= 0) continue;
+      any = true;
+      this._pLife[i] -= dt;
+      if (this._pLife[i] <= 0) {
+        this._pPos[i * 3 + 1] = -999;
+        this._pAlpha[i] = 0;
+        continue;
+      }
+      // Gravity + drag, then integrate.
+      this._pVel[i * 3 + 1] -= 5 * dt;
+      this._pVel[i * 3] *= drag; this._pVel[i * 3 + 1] *= drag; this._pVel[i * 3 + 2] *= drag;
+      this._pPos[i * 3] += this._pVel[i * 3] * dt;
+      this._pPos[i * 3 + 1] += this._pVel[i * 3 + 1] * dt;
+      this._pPos[i * 3 + 2] += this._pVel[i * 3 + 2] * dt;
+      // Life curves: fast fade-in, ease-out fade, shrink over life.
+      const f = this._pLife[i] / this._pMaxLife[i]; // 1 -> 0
+      this._pAlpha[i] = Math.pow(f, 0.6) * Math.min(1, (1 - f) * 10 + 0.02) * 0.95;
+      this._pSize[i] = this._pBaseSize[i] * (0.55 + 0.45 * f);
+    }
+    if (any) {
+      const attrs = this.particlePoints.geometry.attributes;
+      attrs.position.needsUpdate = true;
+      attrs.aSize.needsUpdate = true;
+      attrs.aAlpha.needsUpdate = true;
+    }
+  }
+
+  // ------------------------------------------------------------ stage flow
+  _loadStage(stageId, opts = {}) {
+    this.runtime = this.levels.load(stageId, this.save);
+    this.stageId = stageId;
+    this.stage = this.runtime.stage;
+    this.sessionDew = new Set();
+    this._applyTheme(this.stage.theme);
+    this.audio.setRegion(this.stage.regionIndex);
+    this.respawnPoint.copy(this.runtime.startPosition);
+    this.controller.reset(this.runtime.startPosition, this.runtime.startYaw);
+    this.controller.victoryMode = false;
+    this.spider.setVictory(false);
+    // Spatial partitioning for collision broadphase + fixed-step reset.
+    this.colliderGrid = buildSpatialGrid(this.runtime.colliders, 8);
+    this._colliderQuery = (pos, r, out) => this.colliderGrid.query(pos.x, pos.y, pos.z, r, out);
+    this._accumulator = 0;
+    this._hitStop = 0;
+    this._grace = 0;
+    this.spider.group.visible = true;
+    this.spider.group.position.copy(this.runtime.startPosition);
+    this.renderPos.copy(this.runtime.startPosition);
+    this.camCtrl.reset(this.runtime.startPosition, this.runtime.startYaw + Math.PI);
+    this._updateSun(true);
+    // Precompile shaders for the new stage under the fade cover (no mid-game hitches),
+    // refresh render lists, and raise texture anisotropy to the device cap (once per texture).
+    this.renderer.renderLists.dispose();
+    this._applyAnisotropy();
+    this.renderer.compile(this.scene, this.camera);
+    if (!opts.backdrop) this._syncHUD();
+  }
+
+  _applyAnisotropy() {
+    if (!this._anisoSet) this._anisoSet = new WeakSet();
+    const target = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const group = this.runtime && this.runtime.group;
+    if (!group) return;
+    group.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        const tex = m && m.map;
+        if (tex && !this._anisoSet.has(tex)) {
+          tex.anisotropy = target;
+          tex.needsUpdate = true;
+          this._anisoSet.add(tex);
+        }
+      }
+    });
+  }
+
+  /** Stereo pan (-0.8..0.8) of a world position relative to the camera — cheap positional audio. */
+  _panFor(pos) {
+    _panDir.copy(pos).sub(this.camera.position);
+    const d = _panDir.length();
+    if (d < 0.5) return 0;
+    this.camCtrl.right(_panRight);
+    return THREE.MathUtils.clamp((_panDir.multiplyScalar(1 / d).dot(_panRight)) * 0.9, -0.8, 0.8);
+  }
+
+  _applyTheme(theme) {
+    // Sky dome follows the region palette (WorldBuilder still sets fog/background colour).
+    const skyC = new THREE.Color(theme.skyColor ?? 0x87bfe8);
+    this.skyUniforms.topColor.value.copy(skyC);
+    this.skyUniforms.horizonColor.value.copy(skyC)
+      .lerp(new THREE.Color(theme.fogColor ?? 0xd9eecb), 0.55)
+      .lerp(new THREE.Color(0xfff3d9), 0.18);
+    if (this.controller) this.skyDome.position.copy(this.controller.position);
+
+    this.hemi.color.set(theme.hemisphereSky ?? 0xcfe8ff);
+    this.hemi.groundColor.set(theme.hemisphereGround ?? 0x5d7a45);
+    this.hemi.intensity = Math.max(theme.ambientIntensity ?? 0.85, 0.5);
+    this.ambient.intensity = this.hemi.intensity * 0.3;
+    this.sun.color.set(theme.sunColor ?? 0xffe3b3);
+    this.sun.intensity = theme.sunIntensity ?? 2.2;
+    const todAlias = { dusk: 'twilight', 'golden evening': 'evening', golden: 'evening', dawn: 'morning' };
+    this.sunDir.copy(SUN_DIRS[todAlias[theme.timeOfDay] || theme.timeOfDay] || SUN_DIRS.morning);
+    this.fill.color.set(theme.sunColor ?? 0xffd9a8);
+    this.fill.intensity = theme.timeOfDay === 'twilight' ? 0.12 : 0.35;
+  }
+
+  _updateSun(force = false) {
+    const p = this.controller.position;
+    if (this.skyDome) this.skyDome.position.copy(p);
+    const gx = Math.round(p.x / 4) * 4;
+    const gy = Math.round(p.y / 4) * 4;
+    const gz = Math.round(p.z / 4) * 4;
+    if (force || gx !== this._sunGrid?.x || gy !== this._sunGrid?.y || gz !== this._sunGrid?.z) {
+      this._sunGrid = { x: gx, y: gy, z: gz };
+      this.sun.position.set(gx + this.sunDir.x * 70, gy + this.sunDir.y * 70, gz + this.sunDir.z * 70);
+      this.sun.target.position.set(gx, gy, gz);
+    }
+  }
+
+  startStage(stageId, opts = {}) {
+    this.ui.hideAll();
+    this._fade(() => {
+      this._loadStage(stageId);
+      if (opts.fresh) {
+        this.save.completed = this.save.completed.filter((id) => id !== stageId);
+        // Fresh run keeps unlocks but clears this stage's dew? Keep dew earned.
+      }
+      this.save.lastStage = stageId;
+      writeSave(this.save);
+    });
+    this.state = 'playing';
+    this.ui.showHUD();
+    this._syncHUD();
+    const sd = getStageData(stageId);
+    const rawName = sd.name || '';
+    const title = /^stage\s*\d+/i.test(rawName) ? rawName : `Stage ${stageId} — ${rawName}`;
+    this.ui.toast(title, sd.regionName || '');
+    if (stageId === 1) {
+      setTimeout(() => this.state === 'playing' && this.ui.toast('Hold Left Mouse — shoot a web & swing!', 'WASD to move · Space to jump · Shift to boost'), 2600);
+    }
+    this._requestLock();
+  }
+
+  _reloadStage() {
+    this.ui.hidePause();
+    this.ui.hideAll();
+    this._fade(() => this._loadStage(this.stageId));
+    this.state = 'playing';
+    this.ui.showHUD();
+    this._syncHUD();
+    this._requestLock();
+  }
+
+  pauseGame() {
+    if (this.state !== 'playing') return;
+    this.controller.releaseWeb(false);
+    this.mouseDown = false;
+    this._exitLock(true);
+    this.state = 'paused';
+    this.ui.showPause();
+    this.audio.setSwing(0);
+    this.audio.sfx('click');
+  }
+
+  resume() {
+    if (this.state !== 'paused') return;
+    this.ui.hidePause();
+    this.state = 'playing';
+    this._requestLock();
+  }
+
+  quitToTitle() {
+    this._exitLock(true);
+    this.state = 'title';
+    this.controller.releaseWeb(false);
+    this.audio.setSwing(0);
+    this.ui.hideAll();
+    this.ui.showTitle(this.save);
+    this._loadStage(this.save.lastStage || 1, { backdrop: true });
+  }
+
+  _completeStage() {
+    if (this.state !== 'playing') return;
+    const id = this.stageId;
+    const dewIdx = [...this.save.dew[id] || []];
+    recordComplete(this.save, id, dewIdx);
+    this.save.lastStage = id;
+    writeSave(this.save);
+    this.controller.victoryMode = true;
+    this.spider.setVictory(true);
+    this.audio.sfx('victory');
+    this.burst(this.runtime.goalPosition.clone().add(new THREE.Vector3(0, 1.5, 0)), 0xffd76a, 60, 7, 6);
+    this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xff9ecb, 40, 5, 5);
+    this._completeTimer = 1.25;
+    this.state = 'completing';
+    this._exitLock(true);
+  }
+
+  _respawn(hazard = false) {
+    this._fade(() => {
+      this.controller.reset(this.respawnPoint, this.runtime.startYaw);
+      this.spider.group.position.copy(this.respawnPoint);
+      this.renderPos.copy(this.respawnPoint);
+      this.camCtrl.reset(this.respawnPoint, this.runtime.startYaw + Math.PI);
+      this.burst(this.respawnPoint.clone().add(new THREE.Vector3(0, 1, 0)), 0xbfe3ff, 16, 2.5, 2);
+    });
+    // I-frames: brief hazard immunity (with blink) so respawn can't chain-die.
+    this._grace = 0.9;
+    this.audio.sfx(hazard ? 'splash' : 'respawn');
+  }
+
+  _fade(mid) {
+    // Load/reset SYNCHRONOUSLY under the fade cover: deferring the load
+    // let gameplay triggers fire against the previous stage (e.g. the old
+    // goal re-completing when pressing "Next Stage").
+    this.fadeEl.style.opacity = '1';
+    if (mid) mid();
+    setTimeout(() => { this.fadeEl.style.opacity = '0'; }, 90);
+  }
+
+  _syncHUD() {
+    if (!this.stage) return;
+    const owned = (this.save.dew[this.stageId] || []).length;
+    this.ui.updateHUD({
+      stageId: this.stageId,
+      totalStages: TOTAL_STAGES,
+      regionName: this.stage.regionName,
+      dew: totalDew(this.save),
+      stageDew: owned,
+      stageDewTotal: this.runtime?.collectibles.length || 0,
+    });
+  }
+
+  // ------------------------------------------------------------ gameplay
+  _tryAttachWeb() {
+    if (!this.runtime) return;
+    const origin = this.controller.position.clone().add(new THREE.Vector3(0, 0.55, 0));
+    const aim = this.camCtrl.aimDirection(new THREE.Vector3());
+    const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints);
+    this.audio.sfx('webShoot');
+    if (hit) {
+      this.controller.attachWeb(hit.anchor);
+      this.audio.sfx('webAttach');
+      this.burst(hit.anchor, 0xffffff, 6, 1.2, 0.5);
+    } else {
+      // Miss tracer along the aim direction.
+      const end = origin.clone().addScaledVector(aim, 34);
+      this._missFrom = origin;
+      this._missTo = end;
+      this._missTimer = 0.28;
+    }
+  }
+
+  _tryInteract() {
+    const p = this.controller.position;
+    const lines = LORE[this.stage.regionIndex] || LORE[0];
+    const spots = [
+      ...this.runtime.checkpoints.map((c) => c.position),
+      this.runtime.goalPosition,
+    ];
+    for (let i = 0; i < spots.length; i++) {
+      if (p.distanceTo(spots[i]) < 5) {
+        const key = `${this.stageId}:${i}`;
+        const last = this._loreCooldown.get(key) || 0;
+        if (this._elapsed - last > 6) {
+          this._loreCooldown.set(key, this._elapsed);
+          this.ui.toast('✦', lines[(i + this.stage.regionIndex) % lines.length]);
+          this.audio.sfx('collect');
+        }
+        return;
+      }
+    }
+  }
+
+  _checkTriggers(dt) {
+    const rt = this.runtime;
+    const p = this.controller.position;
+    const center = _center.copy(p).add(_halfUp);
+
+    // Collectibles.
+    for (const c of rt.collectibles) {
+      if (c.taken) continue;
+      if (center.distanceToSquared(c.position) < 1.9) {
+        c.taken = true;
+        c.mesh.visible = false;
+        this.sessionDew.add(c.index);
+        const owned = new Set(this.save.dew[this.stageId] || []);
+        owned.add(c.index);
+        this.save.dew[this.stageId] = [...owned].sort((a, b) => a - b);
+        writeSave(this.save);
+        this.audio.sfx('collect', this._panFor(c.position));
+        this.burst(c.position, c.kind === 'berry' ? 0xff7a6b : c.kind === 'seed' ? 0xffcf5e : 0x9fe8ff, 14, 3, 3);
+        this._syncHUD();
+      }
+    }
+
+    // Mid-stage checkpoints (walk-over activation).
+    for (const cp of rt.checkpoints) {
+      if (!cp.activated && center.distanceTo(cp.position.clone().add(_halfUp)) < 2.1) {
+        cp.activated = true;
+        this.respawnPoint.copy(cp.position);
+        this.audio.sfx('checkpoint', this._panFor(cp.position));
+        this.burst(cp.position.clone().add(_halfUp), 0xffd76a, 24, 3.5, 4);
+        this.ui.toast('Checkpoint 🌸', 'The little flower remembers you.');
+      }
+    }
+
+    // Goal.
+    if (center.distanceTo(rt.goalPosition.clone().add(_halfUp)) < 2.5) {
+      this._completeStage();
+      return;
+    }
+
+    // Interaction prompt.
+    let prompt = null;
+    for (const cp of rt.checkpoints) {
+      if (p.distanceTo(cp.position) < 4) { prompt = !cp.activated ? 'Touch the flower to set your checkpoint' : 'A checkpoint flower'; break; }
+    }
+    if (!prompt && p.distanceTo(rt.goalPosition) < 5) prompt = this.stageId === 100 ? 'Someone is waiting…' : 'The goal flower — almost there!';
+    this.ui.promptInteraction(prompt);
+  }
+
+  _collectInput() {
+    const fwd = this.camCtrl.forward(new THREE.Vector3());
+    const right = this.camCtrl.right(new THREE.Vector3());
+    const k = this.keys;
+    return {
+      moveX: (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
+      moveZ: (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0),
+      jumpPressed: !!this._jumpQueued,
+      jumpHeld: k.has('Space'),
+      boost: k.has('ShiftLeft') || k.has('ShiftRight'),
+      camForward: fwd,
+      camRight: right,
+    };
+  }
+
+  _updateWebVisual(dt, renderPos) {
+    const ctl = this.controller;
+    const body = _body.copy(renderPos).add(_halfUp);
+    if (ctl.swinging) {
+      const anchor = ctl.swing.anchor;
+      const dist = body.distanceTo(anchor);
+      const taut = dist > ctl.swing.ropeLength * 0.9;
+      this.webBlob.visible = true;
+      this.webBlob.position.copy(anchor);
+      if (taut) {
+        this.webCylinder.visible = true;
+        this.webLine.visible = false;
+        _placeCylinder(this.webCylinder, anchor, body);
+      } else {
+        this.webCylinder.visible = false;
+        this.webLine.visible = true;
+        const pos = this.webLine.geometry.attributes.position;
+        const sag = (ctl.swing.ropeLength - dist) * 0.4 + 0.15;
+        for (let i = 0; i < 24; i++) {
+          const t = i / 23;
+          const x = THREE.MathUtils.lerp(anchor.x, body.x, t);
+          const y = THREE.MathUtils.lerp(anchor.y, body.y, t) - Math.sin(t * Math.PI) * sag;
+          const z = THREE.MathUtils.lerp(anchor.z, body.z, t);
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else {
+      this.webCylinder.visible = this.webLine.visible = this.webBlob.visible = false;
+    }
+
+    if (this._missTimer > 0 && this._missFrom) {
+      this._missTimer -= dt;
+      this.missCylinder.visible = true;
+      this.missMat.opacity = Math.max(0, this._missTimer / 0.28) * 0.7;
+      _placeCylinder(this.missCylinder, this._missFrom, this._missTo);
+    } else {
+      this.missCylinder.visible = false;
+    }
+  }
+
+  // ------------------------------------------------------------ main loop
+  _loop() {
+    const tStart = performance.now();
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    this._elapsed += dt;
+    if (this.skyUniforms) this.skyUniforms.uTime.value = this._elapsed;
+    const rt = this.runtime;
+    if (!rt) return;
+
+    if (this.state === 'title' || this.state === 'complete') {
+      // Scenic idle backdrop.
+      const t = this._elapsed * 0.12;
+      const c = this.controller.position;
+      this.spider.group.position.copy(c);
+      this.camera.position.set(c.x + Math.sin(t) * 10, c.y + 3.5 + Math.sin(this._elapsed * 0.3) * 0.8, c.z + Math.cos(t) * 10);
+      this.camera.lookAt(c.x, c.y + 1, c.z);
+      this.spider.update(dt, { mode: this.state === 'complete' ? 'victory' : 'idle', speed: 0, velocity: _zero, tension: 0 });
+      this.worldBuilder.update(dt, this._elapsed, c);
+      this._updateSun();
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.state === 'paused') {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.state === 'completing') {
+      this._completeTimer -= dt;
+      this.spider.group.position.copy(this.controller.position);
+      this.controller.velocity.multiplyScalar(1 - Math.min(1, dt * 3));
+      this.spider.update(dt, { mode: 'victory', speed: 0, velocity: this.controller.velocity, tension: 0 });
+      this.worldBuilder.update(dt, this._elapsed, this.controller.position);
+      this.camCtrl.update(dt, this.controller.position, this.controller.velocity, rt.colliders);
+      this._updateSun();
+      this._updateParticles(dt);
+      if (this._completeTimer <= 0) {
+        this.state = 'complete';
+        const isFinal = this.stageId === TOTAL_STAGES;
+        this.ui.showComplete({
+          stageId: this.stageId,
+          isFinal,
+          dewCollected: (this.save.dew[this.stageId] || []).length,
+          dewTotal: rt.collectibles.length,
+        });
+        if (isFinal) this.ui.toast('🏡 You made it home.', `The long way is over — ${totalDew(this.save)} dew drops gathered along the road.`);
+      }
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    // --- playing: fixed 60 Hz physics, interpolated rendering ---
+    const tInput = performance.now();
+    const input = this._collectInput();
+
+    // Hit-stop: brief slow-motion on heavy impacts (input still buffered).
+    let timeScale = 1;
+    if (this._hitStop > 0) { this._hitStop -= dt; timeScale = 0.08; }
+    this._accumulator = Math.min(this._accumulator + dt * timeScale, 0.25);
+    const FIXED = 1 / 60;
+    const physWorld = { colliders: rt.colliders, colliderQuery: this._colliderQuery, hazards: rt.hazards, wind: rt.wind };
+    let steps = 0;
+    while (this._accumulator >= FIXED && steps < 5) {
+      this.controller.update(FIXED, input, physWorld);
+      input.jumpPressed = false; // edge consumed by first step; buffer lives in controller
+      this._accumulator -= FIXED;
+      steps++;
+    }
+    if (steps === 5) this._accumulator = 0; // drop backlog rather than spiral
+    if (steps > 0) this._jumpQueued = false;
+    const tPhysics = performance.now();
+
+    // Render interpolation between the last two physics states.
+    const alpha = THREE.MathUtils.clamp(this._accumulator / FIXED, 0, 1);
+    this.renderPos.lerpVectors(this.controller.prevPosition, this.controller.position, alpha);
+    this.spider.group.position.copy(this.renderPos);
+
+    const ev = this.controller.events;
+    if (ev.jumped) this.audio.sfx('jump');
+    if (ev.bounced) {
+      this.audio.sfx('bounce', this._panFor(this.controller.position));
+      this.spider.triggerLand(0.4);
+      this.camCtrl.addTrauma(0.28);
+      this._hitStop = Math.max(this._hitStop, 0.03);
+    }
+    if (ev.landed > 3) {
+      this.spider.triggerLand(Math.min(1.8, ev.landed / 11));
+      this.audio.sfx('land');
+      this.camCtrl.addTrauma(THREE.MathUtils.clamp(ev.landed / 38, 0.12, 0.55));
+      if (ev.landed > 15) this._hitStop = Math.max(this._hitStop, 0.055);
+      this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.2, 0)), 0xd8c9a3, 8, 2, 1);
+    }
+    this.controller.clearEvents();
+
+    // Footsteps.
+    const hSpeed = Math.hypot(this.controller.velocity.x, this.controller.velocity.z);
+    if (this.controller.grounded && hSpeed > 1.2) {
+      this._stepTimer -= dt;
+      if (this._stepTimer <= 0) {
+        this.audio.sfx('step');
+        this._stepTimer = THREE.MathUtils.clamp(2.6 / hSpeed, 0.18, 0.45);
+      }
+    }
+
+    // I-frames after respawn: hazards ignored, spider blinks at ~10 Hz.
+    this._grace = Math.max(0, this._grace - dt);
+    this.spider.group.visible = this._grace > 0 ? (Math.floor(this._elapsed * 12) % 2 === 0) : true;
+
+    // Hazard / fall respawn.
+    const fellOut = this.controller.position.y < rt.killY;
+    if ((this.controller.hazardHit && this._grace <= 0) || fellOut) {
+      this.controller.releaseWeb(false);
+      this.camCtrl.addTrauma(0.35);
+      this._respawn(!!this.controller.hazardHit && !fellOut);
+      this.controller.hazardHit = null;
+    }
+
+    this._checkTriggers(dt);
+    if (this.state !== 'playing') { // completed during triggers
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    // Swing audio feedback.
+    this.audio.setSwing(this.controller.swinging ? 0.25 + this.controller.tension * 0.75 : 0);
+
+    // Spider animation state (freezes during hit-stop via timeScale).
+    this._computeFootPlant(rt.colliders);
+    this.spider.update(dt * timeScale, {
+      mode: this.controller.mode,
+      speed: hSpeed,
+      velocity: this.controller.velocity,
+      tension: this.controller.tension,
+      grounded: this.controller.grounded,
+      footPlantY: this._footPlantY,
+    });
+
+    this.worldBuilder.update(dt, this._elapsed, this.renderPos);
+    this.camCtrl.update(dt, this.renderPos, this.controller.velocity, rt.colliders);
+    this._updateWebVisual(dt, this.renderPos);
+    this._updateParticles(dt);
+    this._updateSun();
+    const tUpdate = performance.now();
+    this.renderer.render(this.scene, this.camera);
+    this._recordFrameStats(tInput - tStart, tPhysics - tInput, tUpdate - tPhysics, performance.now() - tUpdate);
+  }
+
+  /**
+   * Per-foot ground heights (raycast-down against colliders) converted to
+   * spider-local Y, so stance feet plant on the actual surface. Null when
+   * airborne or over a void (procedural targets take over).
+   */
+  _computeFootPlant(colliders) {
+    const ctl = this.controller;
+    if (!ctl.grounded) { this._footPlantY.fill(null); return; }
+    const bodyY = this.spider.body.position.y;
+    const originY = this.renderPos.y + bodyY;
+    for (let i = 0; i < 8; i++) {
+      const b = this._footBases[i];
+      _footTmp.set(b.x, 0, b.z).applyAxisAngle(_YUP, ctl.facingYaw);
+      const wx = this.renderPos.x + _footTmp.x;
+      const wz = this.renderPos.z + _footTmp.z;
+      const top = groundHeightAt(wx, wz, colliders);
+      this._footPlantY[i] = (top !== null && top > this.renderPos.y - 1.6) ? (top - originY) : null;
+    }
+  }
+
+  /** Frame-budget instrumentation: EMA of input/physics/update/render ms vs 16.67 ms. */
+  _recordFrameStats(inputMs, physMs, updMs, renderMs) {
+    const s = this.frameStats;
+    const k = 0.08;
+    s.input += (inputMs - s.input) * k;
+    s.physics += (physMs - s.physics) * k;
+    s.update += (updMs - s.update) * k;
+    s.render += (renderMs - s.render) * k;
+    s.total = s.input + s.physics + s.update + s.render;
+    if (this._debugEl && this._elapsed - (this._lastDebug || 0) > 0.5) {
+      this._lastDebug = this._elapsed;
+      const f = (n) => n.toFixed(2);
+      this._debugEl.textContent =
+        `frame ${f(s.total)}ms / 16.67ms (60fps)\ninput ${f(s.input)} · physics ${f(s.physics)}\nupdate ${f(s.update)} · render ${f(s.render)}`;
+    }
+  }
+}
+
+function getStageSafeName(stage) {
+  return stage ? stage.name : '';
+}
+
+const _panDir = new THREE.Vector3();
+const _panRight = new THREE.Vector3();
+const _footTmp = new THREE.Vector3();
+const _YUP = new THREE.Vector3(0, 1, 0);
+const _center = new THREE.Vector3();
+const _body = new THREE.Vector3();
+const _halfUp = new THREE.Vector3(0, 0.5, 0);
+const _zero = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+
+function _placeCylinder(mesh, a, b) {
+  _dir.copy(b).sub(a);
+  const len = Math.max(_dir.length(), 1e-4);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.scale.set(1, len, 1);
+  _q.setFromUnitVectors(_up, _dir.multiplyScalar(1 / len));
+  mesh.quaternion.copy(_q);
+}

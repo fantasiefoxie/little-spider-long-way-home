@@ -1,0 +1,183 @@
+import * as THREE from 'three';
+
+/**
+ * Smooth third-person camera with mouse orbit (pointer lock),
+ * velocity look-ahead, speed-based pull-back/FOV kick, and
+ * AABB push-out so it does not clip into platforms while swinging.
+ *
+ * Yaw convention: yaw = PI looks toward -Z (stage progression direction).
+ * Camera forward (view direction, horizontal) = (-sinYaw, 0, -cosYaw).
+ */
+
+const _desired = new THREE.Vector3();
+const _look = new THREE.Vector3();
+const _closest = new THREE.Vector3();
+const _delta = new THREE.Vector3();
+const _fwdTmp = new THREE.Vector3();
+const _rightTmp = new THREE.Vector3();
+const _goal = new THREE.Vector3();
+
+export class ThirdPersonCamera {
+  constructor(camera, canvas) {
+    this.camera = camera;
+    this.canvas = canvas;
+    this.yaw = Math.PI;
+    this.pitch = 0.32; // positive = camera above looking down
+    this.distance = 8;
+    this.baseDistance = 8;
+    this.sensitivity = 1;
+    this.smoothedTarget = new THREE.Vector3();
+    this._initialized = false;
+    this.fov = 62;
+    // Screen shake: one trauma value 0..1 (decays ~1/s, offsets ∝ trauma²).
+    this.trauma = 0;
+    this._shakeT = 0;
+
+    document.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement !== canvas) return;
+      this.yaw -= e.movementX * 0.0021 * this.sensitivity;
+      this.pitch += e.movementY * 0.0017 * this.sensitivity;
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -0.35, 1.15);
+    });
+    canvas.addEventListener('wheel', (e) => {
+      if (document.pointerLockElement !== canvas) return;
+      if (this.reelMode) return; // Game is using the wheel to reel the web instead
+      this.baseDistance = THREE.MathUtils.clamp(this.baseDistance + Math.sign(e.deltaY) * 1.2, 5.5, 15);
+    }, { passive: true });
+  }
+
+  setSensitivity(v) { this.sensitivity = v; }
+
+  /** Raise shake trauma (0..1). Heavy landings/hazards call this. */
+  addTrauma(amount) {
+    this.trauma = THREE.MathUtils.clamp(this.trauma + amount, 0, 1);
+  }
+
+  /** Smooth pseudo-Perlin noise from layered sines (never fresh random per frame). */
+  _noise(t, seed) {
+    return (Math.sin(t * 39.7 + seed * 12.9) + Math.sin(t * 61.3 + seed * 5.7) * 0.6 + Math.sin(t * 17.1 + seed * 3.1) * 0.8) / 2.4;
+  }
+
+  reset(targetPos, yaw) {
+    this.yaw = yaw;
+    this.pitch = 0.32;
+    this.smoothedTarget.copy(targetPos).add(_look.set(0, 1, 0));
+    this._initialized = false;
+    this._snapNext = true;
+    this.update(0.016, targetPos, new THREE.Vector3(), []);
+  }
+
+  /** Horizontal camera forward (direction the player moves with W). */
+  forward(out) {
+    return out.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+  }
+
+  /** Horizontal camera right (direction the player moves with D). */
+  right(out) {
+    // right = forward × up
+    const f = this.forward(out);
+    const x = f.y * 0 - f.z * 1;
+    const y = f.z * 0 - f.x * 0;
+    const z = f.x * 1 - f.y * 0;
+    return out.set(x, y, z);
+  }
+
+  /** Full 3D aim direction (for web shooting). */
+  aimDirection(out) {
+    this.camera.getWorldDirection(out);
+    return out;
+  }
+
+  zoomBy(delta) {
+    this.baseDistance = THREE.MathUtils.clamp(this.baseDistance + delta, 5.5, 15);
+  }
+
+  update(dt, targetPos, targetVel, colliders) {
+    // Look target: spider + velocity look-ahead, smoothed.
+    _look.copy(targetPos).add(_delta.set(0, 1.1, 0));
+    if (targetVel) {
+      _look.x += targetVel.x * 0.22;
+      _look.z += targetVel.z * 0.22;
+      _look.y += targetVel.y * 0.08;
+    }
+    if (!this._initialized) {
+      this.smoothedTarget.copy(_look);
+      this._initialized = true;
+    } else {
+      // Deadzone (in camera space): stay still while the target is inside
+      // a centred box; when it crosses an edge, move only by the excess.
+      const fwd = this.forward(_fwdTmp);
+      const right = this.right(_rightTmp);
+      _delta.copy(_look).sub(this.smoothedTarget);
+      const rComp = _delta.dot(right);
+      const fComp = _delta.dot(fwd);
+      const DEAD_R = 1.5, DEAD_F = 1.5, DEAD_Y = 0.9;
+      if (Math.abs(rComp) > DEAD_R || Math.abs(fComp) > DEAD_F || Math.abs(_delta.y) > DEAD_Y) {
+        const er = Math.sign(rComp) * Math.max(0, Math.abs(rComp) - DEAD_R);
+        const ef = Math.sign(fComp) * Math.max(0, Math.abs(fComp) - DEAD_F);
+        _goal.copy(this.smoothedTarget)
+          .addScaledVector(right, er)
+          .addScaledVector(fwd, ef);
+        _goal.y = this.smoothedTarget.y + Math.sign(_delta.y) * Math.max(0, Math.abs(_delta.y) - DEAD_Y);
+        const k = 1 - Math.exp(-dt * 7);
+        this.smoothedTarget.lerp(_goal, k);
+      }
+    }
+
+    const speed = targetVel ? targetVel.length() : 0;
+    const dist = this.baseDistance + THREE.MathUtils.clamp((speed - 8) * 0.22, 0, 4.5);
+    const cp = Math.cos(this.pitch);
+    _desired.set(
+      this.smoothedTarget.x + Math.sin(this.yaw) * cp * dist,
+      this.smoothedTarget.y + Math.sin(this.pitch) * dist,
+      this.smoothedTarget.z + Math.cos(this.yaw) * cp * dist,
+    );
+
+    // Push the camera out of platform AABBs so it never clips inside geometry.
+    const R = 0.7;
+    for (let iter = 0; iter < 3; iter++) {
+      let pushed = false;
+      for (const box of colliders) {
+        if (_desired.x < box.min.x - R || _desired.x > box.max.x + R) continue;
+        if (_desired.y < box.min.y - R || _desired.y > box.max.y + R) continue;
+        if (_desired.z < box.min.z - R || _desired.z > box.max.z + R) continue;
+        box.clampPoint(_desired, _closest);
+        _delta.copy(_desired).sub(_closest);
+        const d = _delta.length();
+        if (d < R) {
+          if (d < 1e-4) { _desired.y = box.max.y + R; }
+          else _desired.addScaledVector(_delta.multiplyScalar((R - d) / d), 1);
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+    }
+
+    // Smooth position (snap on reset/respawn so we never sweep through geometry).
+    if (this._snapNext || this.camera.position.lengthSq() === 0) {
+      this.camera.position.copy(_desired);
+      this._snapNext = false;
+    } else {
+      this.camera.position.lerp(_desired, 1 - Math.exp(-dt * 14));
+    }
+    this.camera.lookAt(this.smoothedTarget);
+
+    // Trauma shake: offsets ∝ trauma² × smooth noise, applied after lookAt.
+    this.trauma = Math.max(0, this.trauma - dt);
+    if (this.trauma > 0.001) {
+      this._shakeT += dt;
+      const s = this.trauma * this.trauma;
+      this.camera.position.x += s * 0.4 * this._noise(this._shakeT, 1);
+      this.camera.position.y += s * 0.35 * this._noise(this._shakeT, 2);
+      this.camera.rotateZ(s * 0.045 * this._noise(this._shakeT, 3));
+    }
+
+    // Speed FOV kick (frame-rate independent damp).
+    const targetFov = 62 + THREE.MathUtils.clamp((speed - 10) * 0.7, 0, 9);
+    if (Math.abs(targetFov - this.fov) > 0.05) {
+      this.fov = THREE.MathUtils.damp(this.fov, targetFov, 4, dt);
+      this.camera.fov = this.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+}

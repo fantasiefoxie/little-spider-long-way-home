@@ -1,0 +1,130 @@
+# Little Spider — swarm state
+
+Manager: primary agent. Workers own disjoint files; verifier reviews after integration.
+Freeze edits during final verification run.
+
+## Nodes
+| Node | Owner | Files | Status |
+|---|---|---|---|
+| LevelData (100 stages) | swarm-worker A | `src/levels/LevelData.js` | done (integrated; regionIndex normalised 1-based→0-based in LevelManager) |
+| WorldBuilder (forest art) | swarm-worker B | `src/world/WorldBuilder.js` | done (manager polish pass: grass/fern/pollen/shaft sizing, spawn clearance) |
+| UI + CSS | swarm-worker C | `src/ui/UI.js`, `src/styles/main.css` | done (`onBackFromLevels` wired by manager) |
+| Core: game/player/physics/camera/audio/main | manager | `package.json`,`index.html`,`src/main.js`,`src/game/*`,`src/player/*`,`src/physics/*`,`src/camera/*`,`src/audio/*`,`src/levels/LevelManager.js`,`tests/*`,`README.md` | done |
+| Verification | swarm-verifier | read-only | **PASS** (round 1: B1 Next-Stage load race + M1 aim-degrees bug found & fixed, re-verified live) |
+
+## SHARED CONTRACTS (all workers must follow exactly)
+
+Coordinate convention: stage starts near origin, progresses toward **-Z**. +Y up.
+Positions are plain `[x,y,z]` arrays in data; `THREE.Vector3` at runtime in WorldBuilder output.
+
+### LevelData.js exports
+- `REGIONS`: array of 10 `{ index, name, tagline, theme }`
+- `getStageData(stageId)` → fresh object (1..100), deterministic per id:
+```js
+{
+  id, name, regionIndex, regionName, difficulty (1-10),
+  start: { position:[x,y,z], yaw },
+  goal: { position:[x,y,z] },
+  checkpoints: [{ position:[x,y,z] }],          // mid-stage respawns (may be [])
+  platforms: [{ position:[x,y,z], size:[sx,sy,sz], kind, rotY }],
+  anchors:   [{ position:[x,y,z] }],
+  hazards:   [{ position:[x,y,z], size:[sx,sy,sz], kind:'water'|'thorns' }],
+  bouncePads:[{ position:[x,y,z], size:[sx,sy,sz], strength }],
+  collectibles:[{ position:[x,y,z], kind:'dew'|'berry'|'seed' }],
+  wind: { x, z },                                // may be {x:0,z:0}
+  length,                                        // |goal.z|
+  theme: { skyColor, fogColor, fogNear, fogFar, sunColor, sunIntensity,
+           ambientIntensity, hemisphereSky, hemisphereGround,
+           timeOfDay, waterColor, grassTint, trunkTint, canopyTint, accentColor }
+}
+```
+Colors are hex numbers. Platform kinds: `'log'|'rock'|'mushroom'|'leaf'|'plank'|'stone'|'porch'`.
+Layout rules: first platform contains `start`; last contains `goal`; successive platform
+top surfaces differ by ≤2.5 in Y (≤4 in canopy region 8); edge-to-edge gaps 3..15 (grow with
+difficulty/region); at least one anchor above every gap wider than 5, at the gap midpoint
+(lateral ±3), Y = max(topA,topB)+7..13; collectibles mostly above gaps (swing arcs);
+Stage 1 hand-tuned gentle tutorial (small gaps, low anchors, no hazards/bounce);
+Stage 100 ends on a `'porch'` platform facing the home (WorldBuilder draws house+human).
+
+Region themes: 1 Garden Edge (morning), 2 Mushroom Grove (warm), 3 Deep Forest (green shade),
+4 Fallen Woods (amber), 5 Streamlands (bright blue, water hazards under gaps),
+6 Twilight Forest (dusk purple, glowing accents), 7 Ancient Forest (deep green/gold),
+8 Wild Canopy (high, windy, bright), 9 Forest Boundary (late afternoon, fences/planks),
+10 The Way Home (golden evening → warm porch light).
+
+### WorldBuilder.js exports
+```js
+export class WorldBuilder {
+  constructor(scene)
+  buildStage(stage) -> {
+    group, colliders: [{min:Vector3, max:Vector3, kind:'solid'|'bounce', strength?}],
+    hazards: [{min:Vector3, max:Vector3, kind}],
+    collectibles: [{mesh, position:Vector3, kind, taken:false}],
+    checkpoints: [{position:Vector3, mesh, activated:false}],
+    goal: { position:Vector3, mesh },
+    anchorPoints: [Vector3],
+    startPosition: Vector3, startYaw,
+    occluders: [Object3D],       // meshes camera should avoid
+  }
+  update(dt, elapsed, playerPosition)
+  dispose()
+}
+```
+Requirements: sets `scene.background`/`scene.fog` from theme; builds each platform in its
+`kind` (rounded organic: tapered cylinders for logs, squashed displaced spheres for rocks/
+mushroom caps, flattened spheres for leaves, boxes with bevel-look for planks/stone/porch);
+a visible branch passes through EVERY anchor point (tapered cylinder + leaf cluster, trunk
+at one end); big trees with canopy clusters scattered (not on platforms); instanced grass
+(≥1200 blades) + flowers; decorative webs (line fans) between trees; falling leaves;
+fireflies/pollen Points; butterflies; light-shaft cones (additive, subtle); water planes for
+water hazards (animated); glowing mushrooms in twilight; fences/tools/pots in regions 9-10;
+stage 100: house wall, glowing window, door, porch, and a gentle seated human figure reachable
+at the goal (expose nothing special — Game just needs goal position). Reuse geometries/materials
+where practical; dispose() removes group and disposes generated geometries. `update` animates
+water, fireflies, leaves, butterflies, flower sway, mushroom idle bob, goal flower pulse.
+
+### UI.js exports
+```js
+export class UI {
+  constructor(callbacks) // { onPlay, onContinue, onSelectStage, onRestart, onResume,
+                         //   onQuitToTitle, onNextStage, onReplayStage, onOpenLevels,
+                         //   onSetMuted(bool), onSetQuality(q), onSetSensitivity(v) }
+  showTitle(save)        // save: { unlockedStage, completed:[], lastStage, muted, quality, sensitivity }
+  showHUD()
+  hideAll()
+  updateHUD({ stageId, totalStages, regionName, dew, stageDew, stageDewTotal })
+  toast(title, subtitle?)       // center fading message
+  showPause()
+  hidePause()
+  showComplete({ stageId, isFinal, dewCollected, dewTotal })
+  showLevelSelect(save)         // grid 1..100 grouped by region; locked if id > unlockedStage
+  hideLevelSelect()
+  setMuted(bool)
+  promptInteraction(text|null)  // bottom-center `[E] text` hint
+}
+```
+All DOM built inside `#ui-root`. Style in `src/styles/main.css` (warm cream/amber/leaf-green
+storybook look, serif display font stack). Title screen: big title
+“LITTLE SPIDER”, subtitle “— THE LONG WAY HOME —”, buttons Play / Continue / Level Select /
+Settings (mute toggle, quality select, sensitivity slider). HUD: top-left stage+region pill,
+top-right dew counter. Pause: Resume / Restart / Levels / Title. Level select: 10 region
+sections × 10 buttons, states completed(gold)/unlocked(cream)/locked(dim), click → onSelectStage(id).
+
+### Core (manager) public APIs workers may rely on
+- Save shape: `{ unlockedStage, completed:number[], dew:{[stageId]:number[]}, totalDew, lastStage, muted, quality:'high'|'medium'|'low', sensitivity }` in localStorage `little-spider-save-v1`.
+- AudioManager (manager-owned): `new AudioManager()`, `.init()` (first gesture), `.setMuted(b)`, `.setRegion(i)`, `.sfx(name)` names: jump, land, webShoot, webAttach, webRelease, collect, checkpoint, bounce, splash, victory, click, swing (looping tension, call `.setSwing(speed01)`).
+
+## Evidence log
+- `npm run build` — passes (Vite, 614 KB JS mostly three.js; chunk-size warning only).
+- `npm test` — 9/9 pass (LevelData validity/determinism/stage1/stage100/anchors; rope constraint + pendulum energy; landing collision).
+- Browser playtest (in-app Chromium, dev server :5173):
+  - Title, HUD, level select (100 grouped), pause (playing→paused) all render and function.
+  - Live swing test: jump + web attach → max speed 11.48 m/s → release velocity (0, 7.88, −8.35), z-gained 14.56 in one swing. Physics is real, not animated.
+  - Stage 100: teleported to porch — house/window/human/goal flower render; walking onto goal → `completing` → `complete`, localStorage recorded completion + unlock.
+  - ~144 FPS measured at title backdrop (rAF count over 2 s).
+- Screenshots checked: stage 1 (spider readable after grass fix), stage 51 twilight (fog/ambient floors applied), stage 100 porch.
+- Verifier round 1: BLOCK (B1: deferred stage load let old goal re-complete on Next Stage; M1: angleDeg was radians, aim cone dead). Fixed: synchronous load under fade + state guard; angle conversion; favicon; direct Esc pause. Regression test added (10/10 pass).
+- Verifier round 2: **PASS** — reproduced Next Stage + Replay flows and aim selection live. Remaining minors: procedural (non-terrain-raycast) foot targets, dev URL hooks bypass unlock guard, FPS figure unverified under software rendering.
+- Cheatsheet pass (gamedev-cheatsheet.com, 34 concepts): fixed-timestep accumulator + render interpolation; speed-adaptive substeps + whole-step swept hazard test; acceleration/friction with reverse braking; explicit animation FSM (+climb); trauma screen shake; hit-stop; post-respawn i-frames; camera deadzone; exp-form smoothing + quaternion facing; raycast (THREE.Ray) web aim; normal.y>0.7 walkable; tree LOD w/ hysteresis (time-sliced); butterfly arrive steering; pooled shader particles w/ life curves+drag; spatial-grid broadphase; frame-budget stats + ?debug overlay; static matrix freeze; instanced frustum bounds; far-plane 320/sky 280 + uTime; CSS easeOutBack/easeOutCubic; seeded leaf scatter; terrain-planted feet. N/A: billboarding, A*, combat hitboxes, texture atlas, chunk streaming (whole-stage load/dispose already).
+- Verifier round 3 (cheatsheet): **PASS** — all live probes reproduced (FSM, trauma decay, deadzone excess-only, LOD restore, grid locality, freeze animations intact incl. stage-100 head tracking, debug overlay, Next Stage). One minor (swept segment spanned last substep) fixed by manager + re-verified live (−20 m/s water drop caught, grace active).
+- Three.js API cheatsheet pass: colliders promoted to real THREE.Box3 (clampPoint/intersectsSphere), renderer.compile + renderLists.dispose + device-max anisotropy on stage load, shadow camera updateProjectionMatrix, positional stereo pan for world sfx, MathUtils.damp smoothing. Zero deprecated API usage. Verifier round 4: **PASS** (all 140 stage-45 maps at anisotropy 8, Box3 kinds/strengths preserved, hazard respawn + Next Stage live). Nits closed by manager: Box3 vectors cloned (no aliasing), panner cleanup window 2.5 s. Deliberately skipped with justification: bloom composer, tree geometry merging (conflicts LOD), AnimationMixer/OrbitControls addons, PMREM env, loaders (zero external assets).
