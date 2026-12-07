@@ -85,7 +85,9 @@ export class DialogueRunner {
       if (node.effects) for (const e of node.effects) this._applyEffect(e);
     }
     if (this.onNode) this.onNode({ id, ...node }, id);
-    if (node.end) return this._finish();
+    // Terminal nodes (end:true) stay OPEN until the player advances —
+    // advance() recognises them and finishes there. (Finishing here would
+    // hide the final line before it can be read.)
     return node;
   }
 

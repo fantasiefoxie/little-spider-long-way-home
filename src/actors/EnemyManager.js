@@ -222,16 +222,24 @@ export class EnemyManager {
       (goalPos && _distXZ(x, z, goalPos[0], goalPos[2]) < 3)
     );
 
-    const seenIds = new Set();
+    const seenKeys = new Set();
     placements.forEach((pl, index) => {
       const subtype = _enemySubtype(pl);
       if (!subtype) return; // npc / sign / unknown entries are not ours
-      const id = pl.id ?? `${subtype}_${index}`;
-      if (seenIds.has(id)) return;
+      const authoredId = pl.id ?? `${subtype}_${index}`;
       const platIdx = _resolvePlatformIndex(pl.platform, platforms.length);
       const plat = platforms[platIdx];
       if (!plat || !Array.isArray(plat.position)) return;
       const off = _parseOffset(pl.offset);
+      // Unique internal instance identity per authored placement. The old
+      // dedupe keyed on the authored id ('scout'), silently suppressing the
+      // second authored scout on stages 21/75/80. Dedupe now only rejects
+      // EXACT duplicate placements (same kind+platform+offset), which is
+      // the protection it was for; distinct placements always spawn.
+      const id = `${subtype}-${index}`;
+      const dedupeKey = `${subtype}|${platIdx}|${off.join(',')}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
       const rand = _mulberry32(_seedFrom(stageId, index, id, subtype));
       const phase = (_seedFrom(id, index) % 6283) / 1000;
 
@@ -241,7 +249,6 @@ export class EnemyManager {
         const az = plat.position[2] + off[2];
         const ay = topY + off[1];
         if (nearStartOrGoal(ax, az)) return;
-        seenIds.add(id);
 
         const a = new THREE.Vector3(ax, ay, az);
         let b;
@@ -282,7 +289,6 @@ export class EnemyManager {
         const x = plat.position[0] + off[0];
         const z = plat.position[2] + off[2];
         if (nearStartOrGoal(x, z)) return;
-        seenIds.add(id);
 
         const bounds = _platformBounds(plat);
         bounds.minX += BRAMBLE_INSET; bounds.maxX -= BRAMBLE_INSET;
