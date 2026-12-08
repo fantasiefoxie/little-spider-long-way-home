@@ -94,7 +94,7 @@ export class Spider {
         const lower = new THREE.Mesh(lowerGeo, this.legMat);
         const joint = new THREE.Mesh(jointGeo, this.legMat);
         const foot = new THREE.Mesh(footGeo, this.legMat);
-        upper.castShadow = lower.castShadow = true;
+        upper.castShadow = lower.castShadow = joint.castShadow = foot.castShadow = true;
         this.body.add(upper, lower, joint, foot);
         this.legs.push({
           side: s,
@@ -102,6 +102,7 @@ export class Spider {
           hip: new THREE.Vector3(s * 0.2, -0.02, 0.34 - i * 0.22),
           upper, lower, joint, foot,
           footPos: new THREE.Vector3(),
+          plantY: null, // smoothed stance height (terrain planting)
           groupPhase: (i % 2 === 0) !== (side === 1) ? 0 : Math.PI, // tetrapod gait
         });
       }
@@ -248,6 +249,17 @@ export class Spider {
     const mode = state.mode;
     const speed = state.speed || 0;
 
+    // Swing anchor in the spider's local frame, so the front legs can reach
+    // along the actual web instead of a generic pose.
+    let anchorLx = 0, anchorLy = 0, anchorLz = 0;
+    if (mode === 'swing' && state.anchor) {
+      _a.copy(state.anchor).sub(this.group.position);
+      _lookInv.copy(this.group.quaternion).invert();
+      _a.applyQuaternion(_lookInv);
+      const len = _a.length();
+      if (len > 1e-4) { anchorLx = _a.x / len; anchorLy = _a.y / len; anchorLz = _a.z / len; }
+    }
+
     // --- gait phase ---
     const moving = mode === 'walk' || mode === 'run' || mode === 'climb';
     if (moving) {
@@ -279,6 +291,8 @@ export class Spider {
       bob = Math.abs(Math.sin(t * 6)) * 0.16 * amp;
       pitch = Math.sin(t * 6) * 0.15 * amp;
     }
+    // Lean into turns: state.turn is the controller's yaw rate in rad/s.
+    if (state.turn) roll += THREE.MathUtils.clamp(-state.turn * 0.035, -0.28, 0.28);
     this.body.position.y = 0.52 + bob;
     this.body.rotation.x = THREE.MathUtils.lerp(this.body.rotation.x, pitch, 1 - Math.exp(-10 * dt));
     this.body.rotation.z = THREE.MathUtils.lerp(this.body.rotation.z, roll, 1 - Math.exp(-8 * dt));
@@ -360,11 +374,16 @@ export class Spider {
         f.y += Math.max(0, Math.cos(ph)) * lift - 0.52 * 0; // lift during swing-through
         f.y = -0.52 + Math.max(0, Math.cos(ph)) * lift;
       } else if (mode === 'swing') {
-        // Legs pedalled up, front pair reaching for the web above.
+        // Legs pedalled up; the front pairs reach along the web.
         const ph = this.gaitPhase + leg.groupPhase + t * 6;
         f.x = leg.side * 0.62;
         f.y = leg.index === 0 ? 0.34 : -0.18 + Math.sin(ph) * 0.08;
         f.z += Math.sin(ph) * 0.12;
+        if (leg.index <= 1 && anchorLy > 0.05) {
+          f.x = leg.side * 0.22 + anchorLx * 0.55;
+          f.y = Math.max(0.08, 0.25 + anchorLy * 0.55);
+          f.z = 0.15 + anchorLz * 0.55;
+        }
       } else if (mode === 'fall') {
         f.x = leg.side * 0.95;
         f.y = -0.3 + Math.sin(t * 9 + leg.index * 1.7 + (leg.side > 0 ? 2 : 0)) * 0.09;
@@ -385,15 +404,25 @@ export class Spider {
         f.y = -0.52 + Math.sin(t * 1.6 + leg.index * 1.3) * 0.012;
       }
 
-      // Terrain planting: when grounded, snap the stance height to the
-      // measured ground under each foot (Game raycasts colliders down
-      // per foot), preserving the gait-cycle lift while stepping.
+      // Terrain planting: when grounded, settle the stance height onto the
+      // measured ground under each foot (Game raycasts colliders down per
+      // foot), preserving the gait-cycle lift while stepping. Step-ups snap
+      // (never clip into higher ground); step-downs ease so curved logs and
+      // uneven surfaces don't jitter the legs.
       if (state.footPlantY && (mode === 'idle' || mode === 'walk' || mode === 'run' || mode === 'land')) {
         const py = state.footPlantY[li];
         if (py !== null && py !== undefined && Number.isFinite(py)) {
           const lift = Math.max(0, f.y + 0.52);
-          f.y = py + lift;
+          const target = py + lift;
+          leg.plantY = leg.plantY === null || target > leg.plantY
+            ? target
+            : THREE.MathUtils.damp(leg.plantY, target, 24, dt);
+          f.y = leg.plantY;
+        } else {
+          leg.plantY = null;
         }
+      } else {
+        leg.plantY = null;
       }
 
       this._solveLeg(leg, f);

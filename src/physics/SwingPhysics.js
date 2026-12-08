@@ -13,6 +13,8 @@ import * as THREE from 'three';
 
 const _toPlayer = new THREE.Vector3();
 const _radialVel = new THREE.Vector3();
+// Usual aim-assist rule: ignore anchors that aren't clearly overhead.
+const MIN_ANCHOR_CLIMB = 1.0;
 
 /**
  * Constrain `position` to be no farther than `ropeLength` from `anchor`.
@@ -57,8 +59,10 @@ export function findBestAnchor(origin, aimDir, anchors, maxRange = 52, isBlocked
     _toAnchor.copy(a).sub(origin);
     const dist = _toAnchor.length();
     if (dist < 1.5 || dist > maxRange) continue;
-    // Anchors must be meaningfully above the spider's feet for a good swing.
-    if (a.y < origin.y - 0.5) continue;
+    // Anchors must be meaningfully above the spider for a good swing: a
+    // nearly level anchor gives no pendulum room and attaches-then-detaches
+    // when the spider is standing on the ground.
+    if (a.y < origin.y + MIN_ANCHOR_CLIMB) continue;
     _aimRay.closestPointToPoint(a, _closestOnRay);
     const along = _closestOnRay.distanceTo(origin); // 0 when the anchor is behind
     const perp = _aimRay.distanceToPoint(a);

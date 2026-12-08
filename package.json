@@ -1,7 +1,7 @@
 {
   "name": "little-spider-long-way-home",
   "version": "1.0.0",
-  "description": "Little Spider — The Long Way Home: a charming 3D web-swinging adventure platformer (Three.js, 100 stages).",
+  "description": "Little Spider — The Long Way Home: a 3D web-swinging adventure platformer (Three.js, 100 stages).",
   "type": "module",
   "scripts": {
     "dev": "vite",

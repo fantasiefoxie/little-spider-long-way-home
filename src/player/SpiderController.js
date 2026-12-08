@@ -27,6 +27,20 @@ const WALK_SPEED = 6.4;
 const RUN_SPEED = 10.2;
 const JUMP_VELOCITY = 10.8;
 const MAX_FALL = -32;
+// Extra gravity while a jump is rising with Space released: keeps the full
+// jump when held, a ~40%-height hop when tapped (usual platformer jump-cut).
+const JUMP_CUT_GRAVITY = 34;
+
+// Perfect release / Flow chain: releasing the web while fast and moving
+// level earns a momentum bonus that chains across consecutive swings.
+const PERFECT_MIN_SPEED = 7;
+const PERFECT_LEVELNESS = 0.22; // |vy| / speed
+const FLOW_MAX = 5;
+const FLOW_WINDOW = 5; // seconds a chain survives without a swing
+const FLOW_BOOST = 0.035; // +3.5% horizontal speed per chain step
+
+/** Longest web the rope constraint (and the anchor search) may use. */
+export const MAX_ROPE_LENGTH = 34;
 
 // Animation FSM: from-state -> allowed to-states (victory always allowed).
 const FSM_TRANSITIONS = {
@@ -58,6 +72,7 @@ export class SpiderController {
     this.prevPosition = new THREE.Vector3(); // state before the last fixed step (for render interpolation)
     this.velocity = new THREE.Vector3();
     this.facingYaw = Math.PI;
+    this.turnRate = 0; // rad/s, feeds the character's turn lean
     this.grounded = false;
     this.groundBox = null; // collider supporting us (for moving-platform carry)
     this.groundNormal = new THREE.Vector3(0, 1, 0);
@@ -69,11 +84,16 @@ export class SpiderController {
     this.landedStrength = 0;
     this.victoryMode = false;
     this.hazardHit = null;
+    this._jumpCut = false;
+    // Momentum chain: incremented by perfect web releases, broken by a bad
+    // release, landing, damage, or letting the chain window expire.
+    this.flow = 0;
+    this.flowTimer = 0;
     this._prevVy = 0;
     this._bouncedTimer = 0;
     this._reelRate = 0;
     this._lastRopeLength = 0;
-    this.events = { jumped: false, landed: 0, bounced: 0 };
+    this.events = { jumped: false, landed: 0, bounced: 0, perfect: 0 };
 
     // FSM (animation state)
     this.state = 'idle';
@@ -87,28 +107,70 @@ export class SpiderController {
     this.prevPosition.copy(position);
     this.velocity.set(0, 0, 0);
     this.facingYaw = yaw;
+    this.turnRate = 0;
     this.swing = null;
     this.tension = 0;
     this.groundBox = null;
     this.hazardHit = null;
+    this._jumpCut = false;
+    this.flow = 0;
+    this.flowTimer = 0;
     this.group.quaternion.setFromAxisAngle(_Y_AXIS, yaw);
     this._enterState('idle');
   }
 
   attachWeb(anchor) {
     const dist = this.position.clone().add(new THREE.Vector3(0, 0.5, 0)).distanceTo(anchor);
+    this._jumpCut = false;
     this.swing = {
       anchor: anchor.clone(),
-      ropeLength: THREE.MathUtils.clamp(dist, 3, 34),
+      ropeLength: THREE.MathUtils.clamp(dist, 3, MAX_ROPE_LENGTH),
     };
     this._lastRopeLength = this.swing.ropeLength;
     if (this.group.userData) this.group.userData.webAttachedAt = performance.now();
   }
 
-  releaseWeb(boost = false) {
+  /** True while releasing now would count as a perfect (fast, level) release. */
+  isPerfectWindow() {
+    if (!this.swing) return false;
+    const speed = this.velocity.length();
+    if (speed < PERFECT_MIN_SPEED) return false;
+    return Math.abs(this.velocity.y) <= speed * PERFECT_LEVELNESS;
+  }
+
+  /** Break the momentum chain (damage, respawn, a botched release, landing). */
+  breakFlow() {
+    this.flow = 0;
+    this.flowTimer = 0;
+  }
+
+  /** Dew collected mid-chain keeps the Flow alive a little longer. */
+  extendFlow(seconds = 1.5) {
+    if (this.flow > 0) this.flowTimer = Math.min(FLOW_WINDOW + 3, this.flowTimer + seconds);
+  }
+
+  /**
+   * Let go of the web. `boost` springs off (Space). `playerRelease` marks a
+   * deliberate player release so perfect timing can extend the Flow chain;
+   * scripted releases (pause, damage, respawn) never score.
+   */
+  releaseWeb(boost = false, playerRelease = false) {
     if (!this.swing) return;
+    const perfect = playerRelease && this.isPerfectWindow();
     this.swing = null;
     this.tension = 0;
+    if (playerRelease) {
+      if (perfect) {
+        this.flow = Math.min(FLOW_MAX, this.flow + 1);
+        this.flowTimer = FLOW_WINDOW;
+        const k = 1 + FLOW_BOOST * this.flow; // horizontal momentum only
+        this.velocity.x *= k;
+        this.velocity.z *= k;
+        this.events.perfect = this.flow;
+      } else {
+        this.breakFlow();
+      }
+    }
     if (boost) {
       // Jump off the web: a kick along current motion plus a lift.
       const along = this.velocity.clone();
@@ -123,10 +185,10 @@ export class SpiderController {
 
   reel(amount) {
     if (!this.swing) return;
-    this.swing.ropeLength = THREE.MathUtils.clamp(this.swing.ropeLength + amount, 2.5, 34);
+    this.swing.ropeLength = THREE.MathUtils.clamp(this.swing.ropeLength + amount, 2.5, MAX_ROPE_LENGTH);
   }
 
-  clearEvents() { this.events = { jumped: false, landed: 0, bounced: 0 }; }
+  clearEvents() { this.events = { jumped: false, landed: 0, bounced: 0, perfect: 0 }; }
 
   /**
    * One fixed physics step (Game accumulator runs this at 60 Hz).
@@ -145,6 +207,10 @@ export class SpiderController {
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     if (input.jumpPressed) this.jumpBuffer = 0.14; // input buffering window
     this.coyote = this.grounded ? 0.13 : Math.max(0, this.coyote - dt); // coyote window
+    if (this.flowTimer > 0) {
+      this.flowTimer = Math.max(0, this.flowTimer - dt);
+      if (this.flowTimer === 0) this.flow = 0; // chain expired
+    }
     this.justLanded = Math.max(0, this.justLanded - dt);
     this._bouncedTimer = Math.max(0, this._bouncedTimer - dt);
 
@@ -187,7 +253,9 @@ export class SpiderController {
     let dy = targetYaw - this.facingYaw;
     while (dy > Math.PI) dy -= Math.PI * 2;
     while (dy < -Math.PI) dy += Math.PI * 2;
-    this.facingYaw += dy * (1 - Math.exp(-10 * dt));
+    const appliedTurn = dy * (1 - Math.exp(-10 * dt));
+    this.facingYaw += appliedTurn;
+    this.turnRate = dt > 0 ? appliedTurn / dt : 0;
     _yawQ.setFromAxisAngle(_Y_AXIS, this.facingYaw);
     this.group.quaternion.copy(_yawQ);
 
@@ -230,6 +298,17 @@ export class SpiderController {
 
     vel.y += GRAVITY * dt;
     if (vel.y < MAX_FALL) vel.y = MAX_FALL;
+    // Jump cut: while rising from a jump with Space released, pull down
+    // harder. Bounces and web springs never set _jumpCut, so they keep
+    // their full height.
+    if (this._jumpCut && vel.y > 0) {
+      if (!input.jumpHeld) {
+        vel.y -= JUMP_CUT_GRAVITY * dt;
+        if (vel.y < 0) vel.y = 0;
+      }
+    } else if (vel.y <= 0) {
+      this._jumpCut = false;
+    }
 
     if (this.swing) {
       // Pump forces projected onto the swing tangent plane.
@@ -255,13 +334,6 @@ export class SpiderController {
       const az = this._axisAccel(tz, vel.z, hasInput) * dt;
       vel.x += THREE.MathUtils.clamp(tx - vel.x, -ax, ax);
       vel.z += THREE.MathUtils.clamp(tz - vel.z, -az, az);
-      if (this.jumpBuffer > 0 && this.coyote > 0) {
-        vel.y = JUMP_VELOCITY;
-        this.grounded = false;
-        this.coyote = 0;
-        this.jumpBuffer = 0;
-        this.events.jumped = true;
-      }
     } else {
       // Air control at roughly a third of grounded authority.
       if (hasInput) {
@@ -276,6 +348,18 @@ export class SpiderController {
         }
       }
       if (world.wind) { vel.x += world.wind.x * dt * 0.7; vel.z += world.wind.z * dt * 0.7; }
+    }
+
+    // Jump: while grounded OR inside the coyote window after walking off a
+    // ledge (the window is refreshed above and decays while airborne). The
+    // swing branch is excluded — Space there springs off the web instead.
+    if (!this.swing && this.jumpBuffer > 0 && this.coyote > 0) {
+      vel.y = JUMP_VELOCITY;
+      this.grounded = false;
+      this.coyote = 0;
+      this.jumpBuffer = 0;
+      this._jumpCut = true;
+      this.events.jumped = true;
     }
 
     this._prevVy = vel.y;
@@ -296,10 +380,15 @@ export class SpiderController {
     this.grounded = res.grounded;
     this.groundBox = res.groundBox || null;
     this.groundNormal.copy(res.groundNormal);
+    if (this.grounded) this.breakFlow(); // touching down ends the chain
 
-    if (res.bounce > 0 && fallSpeed > 1) {
+    // Bounce pads launch on any downward/level contact (walk-on included),
+    // but never while already rising from a jump or a previous bounce.
+    if (res.bounce > 0 && this._prevVy <= 0.5) {
       vel.y = res.bounce;
       this.grounded = false;
+      this.coyote = 0;
+      this._jumpCut = false;
       this._bouncedTimer = 0.3;
       this.events.bounced = Math.max(this.events.bounced, res.bounce);
     } else if (!wasGrounded && this.grounded && fallSpeed > 2) {

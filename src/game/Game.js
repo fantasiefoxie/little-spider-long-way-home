@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { Spider } from '../player/Spider.js';
-import { SpiderController } from '../player/SpiderController.js';
+import { SpiderController, MAX_ROPE_LENGTH } from '../player/SpiderController.js';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera.js';
 import { WorldBuilder } from '../world/WorldBuilder.js';
 import { LevelManager } from '../levels/LevelManager.js';
 import { AudioManager } from '../audio/AudioManager.js';
 import { UI } from '../ui/UI.js';
-import { loadSave, writeSave, recordComplete, recordCheckpoint, totalDew, hasProgress, TOTAL_STAGES } from './GameState.js';
+import { loadSave, writeSave, recordComplete, recordCheckpoint, totalDew, TOTAL_STAGES } from './GameState.js';
 import { findBestAnchor } from '../physics/SwingPhysics.js';
 import { NarrativeDirector } from '../narrative/NarrativeDirector.js';
 import { DialogueRunner } from '../narrative/DialogueRunner.js';
@@ -17,8 +17,8 @@ import { NPCManager } from '../actors/NPCManager.js';
 import { EnemyManager } from '../actors/EnemyManager.js';
 import { QuestManager } from '../narrative/QuestManager.js';
 import { questProgress, unlockMemory } from '../narrative/NarrativeState.js';
-import { MEMORIES, QUESTS } from '../narrative/StoryData.js';
-import { buildSpatialGrid, groundHeightAt } from '../physics/CollisionSystem.js';
+import { MEMORIES } from '../narrative/StoryData.js';
+import { buildSpatialGrid, groundHeightAt, topSurfaceWithinReach } from '../physics/CollisionSystem.js';
 import { shiftShape } from '../physics/PlatformShapes.js';
 import { getStageData } from '../levels/LevelData.js';
 
@@ -62,6 +62,7 @@ export class Game {
     this.sessionDew = new Set();
     this.respawnPoint = new THREE.Vector3();
     this._suppressLockPause = false;
+    this._lockUnavailable = false; // pointer lock denied -> drag-look fallback stays playable
     this._stepTimer = 0;
     this._loreCooldown = new Map();
     this._elapsed = 0;
@@ -78,6 +79,9 @@ export class Game {
 
     this._initRenderer();
     this._initScene();
+    // Quality is applied after the scene exists: shadow-map settings live on
+    // the sun light, which _initScene creates.
+    this._applyQuality(this.save.quality || 'high');
     this._initActors();
     this._initUI();
     this._initNarrative();
@@ -127,7 +131,6 @@ export class Game {
       this._ctxLostEl.style.display = 'none';
       location.reload();
     });
-    this._applyQuality(this.save.quality || 'high');
     window.addEventListener('resize', () => this._resize());
   }
 
@@ -382,10 +385,13 @@ export class Game {
       }
       if (locked) this._suppressLockPause = false;
     });
+    // Some browsers fail lock without a rejected promise; treat the error
+    // event the same as a denial so the drag-look fallback stays playable.
+    document.addEventListener('pointerlockerror', () => { this._lockUnavailable = true; });
 
     document.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || this.state !== 'playing') return;
-      if (document.pointerLockElement !== canvas) return; // need lock for aiming
+      if (!canUseMouseActions(document.pointerLockElement === canvas, this._lockUnavailable)) return;
       this.audio.init();
       this.mouseDown = true;
       this._tryAttachWeb();
@@ -394,7 +400,7 @@ export class Game {
       if (e.button !== 0) return;
       if (this.mouseDown && this.controller.swinging) {
         this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffffff, 8, 1.6, 1);
-        this.controller.releaseWeb(false);
+        this.controller.releaseWeb(false, true);
         this.audio.sfx('webRelease');
       }
       this.mouseDown = false;
@@ -405,7 +411,7 @@ export class Game {
     // so one physical wheel turn can never do both.)
     document.addEventListener('wheel', (e) => {
       if (this.state !== 'playing') return;
-      if (document.pointerLockElement !== canvas) return;
+      if (!canUseMouseActions(document.pointerLockElement === canvas, this._lockUnavailable)) return;
       const dir = Math.sign(e.deltaY);
       if (this.controller.swinging) this.controller.reel(dir * 1.6);
       else this.camCtrl.zoomBy(dir * 1.2);
@@ -418,12 +424,8 @@ export class Game {
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.state === 'playing') {
-        this._suppressLockPause = true;
-        document.exitPointerLock?.();
-        this.state = 'paused';
-        this.ui.showPause();
-      }
+      // Same path as an alt-tab pause: releases the web and clears held input.
+      if (document.hidden) this.pauseGame();
     });
   }
 
@@ -448,11 +450,14 @@ export class Game {
         if (e.code === 'Space' && !e.repeat) {
           if (this.controller.swinging) {
             this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffe9a8, 10, 1.8, 1.2);
-            this.controller.releaseWeb(true);
+            this.controller.releaseWeb(true, true);
             this.audio.sfx('webRelease');
             this.audio.sfx('jump');
+          } else {
+            // The spring-off is itself the jump: do not also queue a ground
+            // jump, or landing within the buffer window auto-jumps.
+            this._jumpQueued = true;
           }
-          this._jumpQueued = true;
         }
         if (e.code === 'KeyE' && !e.repeat) this._tryInteract();
         if (e.code === 'KeyP') this.pauseGame();
@@ -473,7 +478,13 @@ export class Game {
     if (document.pointerLockElement !== canvas) {
       this._suppressLockPause = false;
       const p = canvas.requestPointerLock?.();
-      if (p && p.catch) p.catch(() => {});
+      if (p && p.catch) {
+        p.catch(() => {
+          if (this._lockUnavailable) return;
+          this._lockUnavailable = true;
+          this._hint('lockfallback', 'Aim without mouse capture', 'Hold Left Mouse to look and shoot.');
+        });
+      }
     }
   }
 
@@ -757,11 +768,14 @@ export class Game {
   startStage(stageId, opts = {}) {
     this.ui.hideAll();
     this._fade(() => {
-      this._loadStage(stageId);
       if (opts.fresh) {
+        // A fresh run must not resume a checkpoint saved earlier: clear it
+        // BEFORE the load, which reads it for spawn placement.
+        delete this.save.checkpoints?.[stageId];
         this.save.completed = this.save.completed.filter((id) => id !== stageId);
-        // Fresh run keeps unlocks but clears this stage's dew? Keep dew earned.
+        // Fresh run keeps unlocks and dew already earned.
       }
+      this._loadStage(stageId);
       this.save.lastStage = stageId;
       writeSave(this.save);
     });
@@ -911,6 +925,10 @@ export class Game {
       this.controller.reset(this.respawnPoint, this.runtime.startYaw);
       this.spider.group.position.copy(this.respawnPoint);
       this.renderPos.copy(this.respawnPoint);
+      // The teleport is not player movement: keep onboarding distance
+      // tracking honest and drop any buffered jump from before the fade.
+      this._lastPosForMove.copy(this.respawnPoint);
+      this._jumpQueued = false;
       this.camCtrl.reset(this.respawnPoint, this.runtime.startYaw + Math.PI);
       this.burst(this.respawnPoint.clone().add(new THREE.Vector3(0, 1, 0)), 0xbfe3ff, 16, 2.5, 2);
     });
@@ -1002,11 +1020,11 @@ export class Game {
     if (complete) {
       this.ui.toast('✦ Quest complete!', `Return to ${giverName} when the way is kind.`);
     } else if (type === 'fragment') {
-      this.ui.toast(`Map fragment recovered (${done}/${total})`, 'Moss will be pleased. Probably. He hides it well.');
+      this.ui.toast(`Map fragment recovered (${done}/${total})`, 'Moss will want the last one.');
     } else if (type === 'light') {
-      this.ui.toast(`Light kindled (${done}/${total})`, 'Luma would be bouncing. Well — glowing.');
+      this.ui.toast(`Light kindled (${done}/${total})`, 'Luma is one light closer.');
     } else {
-      this.ui.toast(`Silk reconnected (${done}/${total})`, 'The route remembers being a route.');
+      this.ui.toast(`Silk reconnected (${done}/${total})`, 'The nursery route holds a little better.');
     }
     void objId;
   }
@@ -1069,7 +1087,7 @@ export class Game {
       }
     }
     if (!this._seenHints.has('release') && this._prevSwinging && !ctl.swinging) {
-      this._hint('release', 'Did you feel that?', 'Release at the top of the arc to soar further.');
+      this._hint('release', 'Let go when it levels', 'Release while the swing is fast and level to launch further.');
     }
     if (!this._seenHints.has('reattach') && this._attachCount >= 2) {
       this._hint('reattach', 'Mid-air reattach!', 'Shoot a new web before you land to chain swings together.');
@@ -1078,19 +1096,32 @@ export class Game {
   }
 
   /** Pulsing marker on the best visible anchor (or the engaged one while swinging). */
-  _updateAnchorHint() {
+  _updateAnchorHint(dt) {
     const ctl = this.controller;
-    if (this.state !== 'playing') { this.anchorHint.visible = false; return; }
-    const origin = _hintOrigin.copy(this.renderPos); origin.y += 0.55;
+    if (this.state !== 'playing') {
+      this.anchorHint.visible = false;
+      this._hintTarget = null;
+      return;
+    }
+    // The anchor search + line-of-sight costs scale with the level, so it
+    // runs at 15 Hz (usual aim-assist rate) instead of every frame; the
+    // marker itself still animates every frame.
+    this._anchorHintT = (this._anchorHintT || 0) - dt;
     let target = null;
     let engaged = false;
     if (ctl.swinging) {
       target = ctl.swing.anchor;
       engaged = true;
-    } else {
+      this._anchorHintT = 0; // refresh immediately after attach/release
+    } else if (this._anchorHintT <= 0) {
+      const origin = _hintOrigin.copy(this.renderPos); origin.y += 0.55;
       const aim = this.camCtrl.aimDirection(_hintAim);
-      const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, 52, (a, b) => this._isWebBlocked(a, b));
-      if (hit) target = hit.anchor;
+      const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, MAX_ROPE_LENGTH, (a, b) => this._isWebBlocked(a, b));
+      target = hit ? hit.anchor : null;
+      this._hintTarget = target;
+      this._anchorHintT = 1 / 15;
+    } else {
+      target = this._hintTarget;
     }
     if (!target) { this.anchorHint.visible = false; return; }
     this.anchorHint.visible = true;
@@ -1106,7 +1137,7 @@ export class Game {
     if (!this.runtime) return;
     const origin = this.controller.position.clone().add(new THREE.Vector3(0, 0.55, 0));
     const aim = this.camCtrl.aimDirection(new THREE.Vector3());
-    const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, 52, (a, b) => this._isWebBlocked(a, b));
+    const hit = findBestAnchor(origin, aim, this.runtime.anchorPoints, MAX_ROPE_LENGTH, (a, b) => this._isWebBlocked(a, b));
     this.audio.sfx('webShoot');
     if (hit) {
       this.controller.attachWeb(hit.anchor);
@@ -1140,6 +1171,7 @@ export class Game {
     this.audio.sfx('click');
     this.ui.promptInteraction(null);
     this.anchorHint.visible = false;
+    this.dialogueUI.showSkipHint(false);
 
     if (opts.signText) {
       this._dialogue = { signMode: true, treeId: null };
@@ -1202,6 +1234,7 @@ export class Game {
     this._pendingStory = null;
     this.state = 'cutscene';
     this._cutsceneT = 0;
+    this.dialogueUI.showSkipHint(false);
     this.controller.releaseWeb(false);
     this.controller.velocity.set(0, 0, 0);
     this.camCtrl.frozen = true;
@@ -1269,6 +1302,7 @@ export class Game {
         c.taken = true;
         c.mesh.visible = false;
         this.sessionDew.add(c.index);
+        this.controller.extendFlow(); // dew keeps a momentum chain alive
         const owned = new Set(this.save.dew[this.stageId] || []);
         owned.add(c.index);
         this.save.dew[this.stageId] = [...owned].sort((a, b) => a - b);
@@ -1294,7 +1328,7 @@ export class Game {
         }
         this.audio.sfx('checkpoint', this._panFor(cp.position));
         this.burst(cp.position.clone().add(_halfUp), 0xffd76a, 24, 3.5, 4);
-        this.ui.toast('Checkpoint 🌸', 'The little flower remembers you.');
+        this.ui.toast('Checkpoint 🌸', 'You will wake here.');
       }
     }
 
@@ -1349,6 +1383,7 @@ export class Game {
       const anchor = ctl.swing.anchor;
       const dist = body.distanceTo(anchor);
       const taut = dist > ctl.swing.ropeLength * 0.9;
+      const perfect = ctl.isPerfectWindow(); // gold strand = release now scores
       this.webBlob.visible = true;
       this.webBlob.position.copy(anchor);
       if (taut) {
@@ -1359,10 +1394,12 @@ export class Game {
         const thick = 1 + ctl.tension * 0.9;
         this.webCylinder.scale.x = thick;
         this.webCylinder.scale.z = thick;
-        this.webCylinder.material.color.copy(_webCold).lerp(_webHot, ctl.tension);
+        if (perfect) this.webCylinder.material.color.setHex(0xffd76a);
+        else this.webCylinder.material.color.copy(_webCold).lerp(_webHot, ctl.tension);
       } else {
         this.webCylinder.visible = false;
         this.webLine.visible = true;
+        this.webLine.material.color.setHex(perfect ? 0xffd76a : 0xfffdf2);
         const pos = this.webLine.geometry.attributes.position;
         const sag = (ctl.swing.ropeLength - dist) * 0.4 + 0.15;
         for (let i = 0; i < 24; i++) {
@@ -1505,6 +1542,8 @@ export class Game {
 
     if (this.state === 'cutscene') {
       this._cutsceneT += dt;
+      // Skipping is allowed after 0.8 s; make that discoverable.
+      this.dialogueUI.showSkipHint(this._cutsceneT > 0.8);
       const actingSpider = this.cutsceneDirector._currentActActor === 'spider';
       this.cutsceneDirector.update(dt);
       if (this.cutsceneDirector.isPlaying) {
@@ -1617,6 +1656,18 @@ export class Game {
       if (ev.landed > 15) this._hitStop = Math.max(this._hitStop, 0.055);
       this.burst(this.controller.position.clone().add(new THREE.Vector3(0, 0.2, 0)), 0xd8c9a3, 8, 2, 1);
     }
+    if (ev.perfect) {
+      // Perfect release: the Flow chain grew. Gold burst + rising chime;
+      // teach the mechanic once, then celebrate chain milestones.
+      const p = this.controller.position.clone().add(new THREE.Vector3(0, 0.6, 0));
+      this.burst(p, 0xffd76a, 12 + ev.perfect * 4, 3.2, 2.6);
+      this.audio.sfx('perfect', this._panFor(this.controller.position));
+      if (!this._seenHints.has('perfect')) {
+        this._hint('perfect', 'Perfect release', 'Chain them without touching ground to build Flow.');
+      } else if (ev.perfect === 3 || ev.perfect === 5) {
+        this.ui.toast(`Flow ×${ev.perfect}`, 'Momentum carried.');
+      }
+    }
     this.controller.clearEvents();
 
     // Footsteps.
@@ -1659,16 +1710,19 @@ export class Game {
     // Spider animation state (freezes during hit-stop via timeScale).
     this._computeFootPlant(rt.colliders);
     this._updateOnboarding();
-    this._updateAnchorHint();
-    // Curiosity target: nearest dew / the goal flower when close.
-    let lookTarget = null;
+    this._updateAnchorHint(dt);
+    // Curiosity target: watch the web while swinging, else the nearest dew
+    // or the goal flower when close.
+    let lookTarget = this.controller.swinging ? this.controller.swing.anchor : null;
     let lookDistSq = 49; // 7u
-    for (const c of rt.collectibles) {
-      if (c.taken) continue;
-      const d = c.position.distanceToSquared(this.renderPos);
-      if (d < lookDistSq) { lookDistSq = d; lookTarget = c.position; }
+    if (!lookTarget) {
+      for (const c of rt.collectibles) {
+        if (c.taken) continue;
+        const d = c.position.distanceToSquared(this.renderPos);
+        if (d < lookDistSq) { lookDistSq = d; lookTarget = c.position; }
+      }
+      if (!lookTarget && this.renderPos.distanceToSquared(rt.goalPosition) < 100) lookTarget = rt.goalPosition;
     }
-    if (!lookTarget && this.renderPos.distanceToSquared(rt.goalPosition) < 100) lookTarget = rt.goalPosition;
     // Landing anticipation: falling fast toward a surface just below.
     let landingSoon = false;
     if (!this.controller.grounded && this.controller.velocity.y < -4) {
@@ -1688,6 +1742,8 @@ export class Game {
       footPlantY: this._footPlantY,
       lookTarget,
       landingSoon,
+      turn: this.controller.turnRate,
+      anchor: this.controller.swinging ? this.controller.swing.anchor : null,
     });
 
     this.worldBuilder.update(dt, this._elapsed, this.renderPos);
@@ -1720,7 +1776,7 @@ export class Game {
       const wx = this.renderPos.x + _footTmp.x;
       const wz = this.renderPos.z + _footTmp.z;
       const top = groundHeightAt(wx, wz, colliders);
-      this._footPlantY[i] = (top !== null && top > this.renderPos.y - 1.6) ? (top - originY) : null;
+      this._footPlantY[i] = topSurfaceWithinReach(top, this.renderPos.y) ? (top - originY) : null;
     }
   }
 
@@ -1761,6 +1817,7 @@ export class Game {
       this.controller.velocity.z += _finTo.z * 8.5;
       this.controller.velocity.y = Math.max(this.controller.velocity.y, 3.5);
       this.controller.releaseWeb(false);
+      this.controller.breakFlow();
       this._grace = 1.0; // i-frames: no chain hits
       this.camCtrl.addTrauma(0.3);
       this.spider.triggerLand(0.6);
@@ -1812,8 +1869,12 @@ export class Game {
   }
 }
 
-function getStageSafeName(stage) {
-  return stage ? stage.name : '';
+/**
+ * Mouse-driven actions (web shot, reel) need either pointer lock or, when
+ * lock is unavailable, the drag-look fallback (hold Left Mouse to aim).
+ */
+export function canUseMouseActions(pointerLocked, lockUnavailable) {
+  return pointerLocked || lockUnavailable;
 }
 
 const _webCold = new THREE.Color(0xfffdf2);

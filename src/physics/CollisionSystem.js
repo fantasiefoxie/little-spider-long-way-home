@@ -66,8 +66,10 @@ export function resolveCollisions(position, velocity, colliders) {
         grounded = true;
         groundBox = box;
         groundNormal.set(_delta.x, _delta.y, _delta.z).normalize();
-        if (box.kind === 'bounce' && velocity.y <= 0.5) bounce = Math.max(bounce, box.strength || 15);
       }
+      // Bounce pads launch on any contact (side included) while not already
+      // rising: brushing one should bounce, never act as an invisible wall.
+      if (box.kind === 'bounce' && velocity.y <= 0.5) bounce = Math.max(bounce, box.strength || 15);
     }
     if (!grounded && iter === 1) break;
   }
@@ -216,6 +218,15 @@ export function groundHeightAt(x, z, colliders) {
   return best;
 }
 
+/**
+ * Is a queried surface top within stance reach of the feet point?
+ * Bounded above as well as below: a platform overhead at the same XZ must
+ * never be treated as ground (feet would stretch up to a ceiling).
+ */
+export function topSurfaceWithinReach(top, feetY, up = 0.35, down = 1.6) {
+  return top !== null && top <= feetY + up && top > feetY - down;
+}
+
 /** First hazard Box3 intersecting a sphere at `center` with radius `r`, or null. */
 export function intersectsAny(center, r, hazards) {
   _sphere.set(center, r);
@@ -232,7 +243,9 @@ export function intersectsAny(center, r, hazards) {
  */
 const _sample = new THREE.Vector3();
 export function intersectsSegment(a, b, r, hazards) {
-  const steps = 4;
+  // Sample at most ~0.35u apart (capped) so long, fast steps keep the same
+  // anti-tunneling guarantee as the fixed-step substeps.
+  const steps = THREE.MathUtils.clamp(Math.ceil(a.distanceTo(b) / 0.35), 4, 24);
   for (let i = 0; i <= steps; i++) {
     _sample.lerpVectors(a, b, i / steps);
     const hit = intersectsAny(_sample, r, hazards);

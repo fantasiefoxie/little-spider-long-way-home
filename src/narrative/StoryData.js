@@ -1162,16 +1162,16 @@ export const QUESTS = {
 // Forest Memories collection entries. Unlock condition: a story flag, a
 // completed dialogue, or a seen cutscene (checked by Game._checkMemories).
 export const MEMORIES = [
-  { id: 'the_storm', title: 'The Storm', text: 'The night the sky took her home — and the long way back began.', hint: 'Where the journey began.', flag: 'chapter1_seen' },
-  { id: 'moss_meeting', title: "A Beetle's Map", text: 'Moss, met among the mushrooms — cautious, dry, and secretly kind.', hint: 'Someone in the grove knows the paths.', flag: 'metMoss' },
-  { id: 'moss_rescue', title: 'A Bridge for Friends', text: 'A thread across the Fallen Woods, and a friendship that needed no map.', hint: 'Help a beetle who is stuck high up.', flag: 'mossFriend' },
-  { id: 'map_complete', title: 'The Whole Map', text: 'Every torn scrap gathered — the forest, remembered.', hint: 'Moss is missing pieces of his map…', flag: 'mossMapComplete' },
-  { id: 'luma_meeting', title: 'The Little Light', text: 'Luma, who names every stone and fears no dark she hasn’t decorated.', hint: 'Something is glowing in the Twilight Forest.', flag: 'lumaFriend' },
-  { id: 'luma_lights', title: 'A Thousand Little Lights', text: 'The old path remembers how to shine, one small light at a time.', hint: 'Luma misses the lights along an old path.', flag: 'lumaLightsComplete' },
-  { id: 'vesper_nest', title: 'Why She Fights', text: 'A flooded nest, a hundred small hostages, and a captain doing her sums.', hint: 'See why the wasps guard their sky.', flag: 'vesperUnderstood' },
-  { id: 'old_roots', title: 'The Old Roots', text: 'The storm broke connections everywhere — not just at the nest.', hint: 'Listen at the roots of the oldest tree.', cutscene: 'old_roots' },
-  { id: 'nursery_route', title: 'The Broken Nursery Route', text: 'Silk reconnected, point by patient point. The way up is safe again.', hint: 'Vesper has a route that needs mending.', flag: 'vesperRouteComplete' },
-  { id: 'homecoming', title: 'The Long Way Home', text: 'Porch light, a familiar hand, and everyone she met carrying a little of the road.', hint: 'Finish the journey.', flag: 'homecomingDone' },
+  { id: 'the_storm', title: 'The Storm', text: 'Rain, wind, and the garden gone. She has not seen it since.', hint: 'Where the journey began.', flag: 'chapter1_seen' },
+  { id: 'moss_meeting', title: "A Beetle's Map", text: 'Moss talked about maps for a while. Then he helped.', hint: 'Someone in the grove knows the paths.', flag: 'metMoss' },
+  { id: 'moss_rescue', title: 'A Bridge for Friends', text: 'She threw a thread. He pretended he had it handled.', hint: 'Help a beetle who is stuck high up.', flag: 'mossFriend' },
+  { id: 'map_complete', title: 'The Whole Map', text: 'Every torn scrap, back in one piece. He checked twice.', hint: 'Moss is missing pieces of his map…', flag: 'mossMapComplete' },
+  { id: 'luma_meeting', title: 'The Little Light', text: 'Small, bright, and not really afraid of the dark.', hint: 'Something is glowing in the Twilight Forest.', flag: 'lumaFriend' },
+  { id: 'luma_lights', title: 'A Thousand Little Lights', text: 'One light at a time, the old path woke up.', hint: 'Luma misses the lights along an old path.', flag: 'lumaLightsComplete' },
+  { id: 'vesper_nest', title: 'Why She Fights', text: 'A flooded nursery, and a captain with too much to guard.', hint: 'See why the wasps guard their sky.', flag: 'vesperUnderstood' },
+  { id: 'old_roots', title: 'The Old Roots', text: 'The damage ran everywhere, not only to the nest.', hint: 'Listen at the roots of the oldest tree.', cutscene: 'old_roots' },
+  { id: 'nursery_route', title: 'The Broken Nursery Route', text: 'The silk holds again. Every knot checked.', hint: 'Vesper has a route that needs mending.', flag: 'vesperRouteComplete' },
+  { id: 'homecoming', title: 'The Long Way Home', text: 'The porch light was on.', hint: 'Finish the journey.', flag: 'homecomingDone' },
 ];
 
 export const QUEST_IDS = new Set(Object.keys(QUESTS));

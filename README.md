@@ -1,6 +1,6 @@
 # 🕷️ Little Spider — The Long Way Home
 
-A charming 3D adventure platformer built with **Three.js**. You are a tiny spider,
+A 3D adventure platformer built with **Three.js**. You are a tiny spider,
 separated from your human, crossing a vast sun-warmed forest one web-swing at a time.
 100 stages. 10 regions. One long way home.
 

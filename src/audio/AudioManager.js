@@ -319,6 +319,7 @@ export class AudioManager {
       case 'webShoot': this._noiseBurst(0.18, 0.10, 1200, 'bandpass', 3400); this._tone(900, 1800, 0.1, 0.035, 'sine'); break;
       case 'webAttach': this._tone(200, 120, 0.09, 0.12, 'triangle'); this._noiseBurst(0.06, 0.08, 2000, 'highpass'); break;
       case 'webRelease': this._tone(1400, 700, 0.09, 0.04, 'sine'); break;
+      case 'perfect': this._tone(1046, 1568, 0.16, 0.05, 'sine'); this._tone(1568, 2093, 0.22, 0.045, 'triangle', 0.08); break;
       case 'collect': this._tone(1318, 1318, 0.18, 0.08, 'sine'); this._tone(1760, 1760, 0.26, 0.07, 'sine', 0.07); break;
       case 'checkpoint':
         [523, 659, 784, 1046].forEach((f, i) => this._tone(f, f, 0.4, 0.06, 'triangle', i * 0.09));

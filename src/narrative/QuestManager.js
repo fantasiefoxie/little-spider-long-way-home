@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { QUESTS } from './StoryData.js';
 import { platformColliders, surfaceHeightAt } from '../physics/PlatformShapes.js';
-import { recordObjective, questProgress } from './NarrativeState.js';
+import { recordObjective } from './NarrativeState.js';
 
 const _v = new THREE.Vector3();
 

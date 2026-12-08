@@ -23,6 +23,7 @@ export class DialogueUI {
       <div class="dlg-text"></div>
       <div class="dlg-choices"></div>
       <div class="dlg-next">E ▸</div>
+      <div class="dlg-skip hidden">Press any key to skip</div>
     `;
     box.style.display = 'none';
     rootEl.appendChild(box);
@@ -32,6 +33,7 @@ export class DialogueUI {
     this.textEl = box.querySelector('.dlg-text');
     this.choicesEl = box.querySelector('.dlg-choices');
     this.nextEl = box.querySelector('.dlg-next');
+    this.skipEl = box.querySelector('.dlg-skip');
 
     box.addEventListener('click', (e) => {
       if (e.target.closest('.dlg-choice')) return; // choice handler owns those
@@ -71,7 +73,13 @@ export class DialogueUI {
     });
   }
 
+  /** Cutscene-only affordance: the Game shows it once skipping is allowed. */
+  showSkipHint(show) {
+    this.skipEl.classList.toggle('hidden', !show);
+  }
+
   hide() {
+    this.showSkipHint(false);
     this.box.style.display = 'none';
   }
 }

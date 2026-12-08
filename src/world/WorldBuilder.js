@@ -1376,6 +1376,9 @@ export class WorldBuilder {
         cz + Math.sin(ang) * (halfL + 10) * dist,
       );
       group.add(hill);
+      // A mound you can see is a mound you can stand on: give it the same
+      // analytic ellipsoid collision as every other solid blob.
+      colliders.push(makeEllipsoidCollider(hill.position, hill.scale, 'solid'));
     }
 
     const silMat = stdMat(canopyBase.clone().lerp(new THREE.Color(0x2c4a3a), 0.55).offsetHSL(0, 0, -0.05), { roughness: 1 });
